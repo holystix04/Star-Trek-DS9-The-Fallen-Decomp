@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Fetch, verify and smoke-test the VC6 SP3 toolchain.
+
+Default: sparse-clone the pinned directory of nolffan/toolchains into
+~/.cache/stds9/toolchain/, check every file against the committed SHA-256
+list (and the tr04 cross-check list), create the Wine prefix, install the
+Windows msvcrt.dll the tools must run on (see config/toolchain), and compile
+and link a small test under Wine.
+
+    tools/setup_toolchain              fetch if needed, verify, smoke-test
+    tools/setup_toolchain --verify     verify the tree on disk only
+    tools/setup_toolchain --from DIR   use a VC6 SP3 tree from your own media
+                                       (copied into the cache once it verifies)
+    tools/setup_toolchain --msvcrt F   take msvcrt.dll from F instead of the
+                                       game install (same SHA-256 required)
+
+The toolchain is Microsoft's and is never committed to this repository.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import subprocess
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import coff, env, hashes, pe, vc6qsort  # noqa: E402
+
+CC_BUILD = 8447  # the c2.dll build the Rich headers name
+
+
+def log(msg: str) -> None:
+    print(f"setup_toolchain: {msg}", flush=True)
+
+
+def verify_tree(tree: Path, cfg: dict) -> bool:
+    lists = env.CONFIG / "toolchain"
+    expected = hashes.read_list(lists / cfg["sha256_list"])
+
+    ok = True
+    # The cross-check lists come from other projects; they must agree with
+    # ours before the disk is even looked at.
+    for name in cfg.get("cross_checks", []):
+        for rel, digest in hashes.read_list(lists / name).items():
+            if expected.get(rel) != digest:
+                log(f"{name}: {rel} disagrees with {cfg['sha256_list']}")
+                ok = False
+    return hashes.verify_tree(tree, expected, log) and ok
+
+
+def fetch(cfg: dict) -> None:
+    root = env.TOOLCHAIN_ROOT
+    if root.exists() and not (root / ".git").is_dir() and any(root.iterdir()):
+        sys.exit(f"error: {root} exists and is not a git clone; remove it or use --from")
+    log(f"fetching {cfg['repo']} at {cfg['commit'][:12]} ({cfg['path']} only, about 131 MB)")
+    env.git_checkout(cfg["repo"], cfg["commit"], root, sparse=cfg["path"])
+
+
+def copy_from(src: Path, cfg: dict) -> None:
+    if not verify_tree(src, cfg):
+        sys.exit(f"error: {src} is not the pinned VC6 SP3 tree")
+    dest = env.TOOLCHAIN_ROOT / cfg["path"]
+    if dest.exists():
+        sys.exit(f"error: {dest} already exists; remove it first")
+    log(f"copying {src} to {dest}")
+    shutil.copytree(src, dest)
+
+
+def comp_ids(obj: Path) -> list[int]:
+    """The @comp.id values in a COFF object's symbol table."""
+    data = obj.read_bytes()
+    _machine, _nsects, _stamp, symtab, nsyms = struct.unpack_from("<HHIII", data, 0)
+    ids, i = [], 0
+    while i < nsyms:
+        off = symtab + i * 18
+        name, value = data[off:off + 8], struct.unpack_from("<I", data, off + 8)[0]
+        if name == b"@comp.id":
+            ids.append(value)
+        i += 1 + data[off + 17]  # skip auxiliary records
+    return ids
+
+
+SMOKE_CPP = r"""
+#include <string.h>
+class Base { public: virtual ~Base() {} virtual int Size() const = 0; };
+class Name : public Base {
+public:
+    Name(const char* s) : Text(s) {}
+    int Size() const { return (int)strlen(Text); }
+    const char* Text;
+};
+extern "C" __declspec(dllexport) int __stdcall SmokeSize(const char* s)
+{
+    Name n(s);
+    Base* b = &n;
+    return b->Size();
+}
+"""
+
+
+def install_msvcrt(src: Path | None) -> None:
+    """Put the pinned Windows msvcrt.dll into the toolchain prefix and make
+    every VC6 program load it instead of Wine's (config/toolchain)."""
+    cfg = env.toolchain_config()["msvcrt"]
+    src = src or env.game_install() / cfg["source"]
+    if not src.is_file():
+        sys.exit(f"error: no {src}; pass --msvcrt with a copy of msvcrt.dll {cfg['version']}")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    if digest != cfg["sha256"]:
+        sys.exit(f"error: {src} has SHA-256 {digest}, expected msvcrt.dll {cfg['version']} ({cfg['sha256']})")
+    dest = env.native_msvcrt()
+    if not dest.is_file() or hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+        shutil.copyfile(src, dest)
+    lines = ["REGEDIT4", ""]
+    for exe in env.vc6_programs():
+        lines += [f"[HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\{exe}\\DllOverrides]", '"msvcrt"="native"', ""]
+    with tempfile.TemporaryDirectory(prefix="stds9-reg-") as tmp:
+        reg = Path(tmp) / "msvcrt.reg"
+        reg.write_text("\r\n".join(lines))
+        subprocess.run([env.require("wine"), "regedit", env.to_windows(reg)], env=env.wine_env(), check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The persistent wineserver saves the registry lazily, and run_vc6 reads
+    # it from disk: restart it so the overrides are written out now.
+    subprocess.run([env.require("wineserver"), "-k"], env=env.wine_env(), check=False,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env.start_wineserver()
+    problem = env.native_msvcrt_problem()
+    if problem:
+        sys.exit(f"error: {problem}")
+    log(f"VC6 programs run on msvcrt.dll {cfg['version']} from {src}")
+
+
+IMPORTS = 10  # more than qsort's selection-sort cutoff, so the order shows
+
+
+def smoke_test() -> None:
+    with tempfile.TemporaryDirectory(prefix="stds9-smoke-") as tmp:
+        work = Path(tmp)
+        (work / "smoke.cpp").write_text(SMOKE_CPP)
+
+        def run(tool: str, *args: str) -> None:
+            r = env.run_vc6(tool, ["/nologo", *args], cwd=work, capture_output=True, text=True)
+            if r.returncode != 0 or r.stderr.strip():
+                sys.exit(f"error: {tool} failed under Wine:\n{r.stdout}{r.stderr}")
+
+        run("cl.exe", "/c", "/O2", "/GX", "/MD", "smoke.cpp")
+        builds = {v & 0xFFFF for v in comp_ids(work / "smoke.obj")}
+        if CC_BUILD not in builds:
+            sys.exit(f"error: smoke.obj has compiler builds {sorted(builds)}, expected {CC_BUILD}")
+        run("link.exe", "/DLL", "/OUT:smoke.dll", "smoke.obj")
+        if not (work / "smoke.dll").is_file():
+            sys.exit("error: link.exe produced no smoke.dll")
+
+        # The linker must lay out the IAT as Windows' qsort does (see
+        # config/toolchain): import 10 functions and check their order.
+        names = [f"Imp{i}" for i in range(IMPORTS)]
+        (work / "imp.def").write_text("LIBRARY imp\nEXPORTS\n" + "".join(f"\t{n}\n" for n in names))
+        decl = "".join(f"__declspec(dllimport) int {n}();\n" for n in names)
+        body = " + ".join(f"{n}()" for n in names)
+        (work / "order.cpp").write_text(f'extern "C" {{\n{decl}__declspec(dllexport) int Order() {{ return {body}; }}\n}}\n')
+        run("lib.exe", "/machine:ix86", "/def:imp.def", "/out:imp.lib")
+        run("cl.exe", "/c", "/O2", "/MD", "order.cpp")
+        run("link.exe", "/DLL", "/NOENTRY", "/NODEFAULTLIB", "/OUT:order.dll", "order.obj", "imp.lib")
+        obj = coff.load(work / "order.obj")
+        loaded = [s.name[len("__imp__"):] for s in obj.symbols if s.name.startswith("__imp__")]
+        slots = loaded + [None]  # the DLL's null terminator sorts with its imports
+        expected = [slots[i] for i in vc6qsort.permutation(["imp"] * len(slots)) if slots[i]]
+        got = [i.name for i in pe.load(work / "order.dll").imports()]
+        if got != expected:
+            sys.exit(f"error: the linker laid out the IAT as {got}, Windows' qsort gives {expected}; "
+                     "is it running on Wine's msvcrt.dll?")
+    log(f"compiled and linked test DLLs under Wine (c2 build {CC_BUILD}, Windows qsort order)")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--verify", action="store_true", help="verify the tree on disk only")
+    group.add_argument("--from", dest="src", type=Path, help="use a VC6 SP3 tree from your own media")
+    ap.add_argument("--msvcrt", type=Path, help="msvcrt.dll to run the tools on (default: the game's)")
+    args = ap.parse_args()
+
+    if " " in str(env.CACHE):
+        sys.exit(f"error: the cache path must not contain spaces: {env.CACHE}")
+    cfg = env.toolchain_config()["vc6"]
+    tree = env.TOOLCHAIN_ROOT / cfg["path"]
+
+    if args.verify:
+        sys.exit(0 if verify_tree(tree, cfg) else 1)
+    if args.src:
+        copy_from(args.src.resolve(), cfg)
+    else:
+        fetch(cfg)
+    if not verify_tree(tree, cfg):
+        sys.exit(1)
+    env.make_prefix(env.wine_env())
+    env.start_wineserver()
+    install_msvcrt(args.msvcrt)
+    smoke_test()
+
+
+if __name__ == "__main__":
+    main()

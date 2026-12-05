@@ -1,0 +1,83 @@
+# UCC.exe was linked incrementally. The frozen link keeps the jump table,
+# import thunks, VC6 runtime, export table and their padding in place.
+
+[module]
+name = "UCC"
+binary = "system/UCC.exe"
+base = 0x400000
+layout = "frozen"
+entry = "_stds9_entry"  # at 0x0040D24E
+link = ["/SUBSYSTEM:CONSOLE", "/MACHINE:I386", "/FIXED:NO", "/MERGE:.CRT=.data"]
+imports = ["Core"]
+libs = ["msvcrt.lib", "kernel32.lib"]
+cflags = ["/Zp4", "/MD", "/W4", "/GX", "/O2", "/Ob1", "/YX", "/DWIN32", "/DNDEBUG", "/D_CONSOLE", "/DSTDS9_UCC"]
+includes = ["../../Core/Inc"]
+annotated_headers = ["Core/Inc/FMallocAnsiDebug.h"]
+groups = [
+	[".text$a",   0x00401000],
+	[".text$b",   0x004012B0],
+	[".text$c",   0x0040CF5C],
+	[".text$x",   0x0040D440],
+	[".rdata$a",  0x00411000],
+	[".rdata$b",  0x00411880],
+	[".rdata$x",  0x00411B18],
+	[".rdata$z",  0x004141B0],
+	[".CRT$XCA",  0x00415000],
+	[".CRT$XCB",  0x00415004],
+	[".CRT$XCU",  0x00415104],
+	[".CRT$XCZ",  0x0041521C],
+	[".CRT$XIA",  0x00415320],
+	[".CRT$XIZ",  0x00415424],
+	[".data$a",   0x00415428],
+	[".data$b",   0x00415EA0],
+	[".data$c",   0x00415EC4],
+	[".data$d",   0x0041653C],
+	[".idata",    0x00417000],
+]
+
+[header]
+pe_offset = 0xd0
+reloc_vsize = 0x1791
+rich = [[0x13, 8034, 2], [0xe, 7299, 2], [0xa, 8447, 11], [0x1, 0, 158], [0xb, 8447, 2], [0x4, 8447, 6]]
+directories = { export = [0x141b0, 0x150], import = [0x17000, 0x50], iat = [0x173c8, 0x378] }
+
+[[unit]]
+name = "ilt"
+ranges = [[0x00401000, 0x004012B0]]
+
+[[unit]]
+name = "UCC"
+source = "UCC/Src/UCC.cpp"
+swapped = true
+ranges = [
+	[0x004012B0, 0x0040CF5C],
+	[0x0040D440, 0x004103D3],
+	[0x00411000, 0x00411880],
+	[0x00411B18, 0x004141B0],
+	[0x00415104, 0x0041521C],
+	[0x00415428, 0x00415EA0],
+	[0x00415EC4, 0x0041653C],
+]
+
+[[unit]]
+name = "runtime"
+ranges = [
+	[0x0040CF5C, 0x0040D440],
+	[0x00411880, 0x00411B18],
+	[0x00415000, 0x00415004],
+	[0x00415004, 0x00415104],
+	[0x0041521C, 0x00415320],
+	[0x00415320, 0x00415424],
+	[0x00415424, 0x00415428],
+	[0x00415EA0, 0x00415EC4],
+	[0x0041653C, 0x0041656C],
+]
+
+[[unit]]
+name = "exports"
+ranges = [[0x004141B0, 0x00414300]]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [[0x00417000, 0x00418B1A]]

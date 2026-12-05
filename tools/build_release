@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Build the game's binaries from our decompiled source (`ninja release`).
+
+    tools/build_release                  configure and build into build/release/system/
+    tools/build_release --smoke [maps]   ... then run the game on them (tools/smoke_test)
+
+Every module whose source files are all swapped in is compiled from src/ and
+linked the ordinary way: no delinked original code apart from third-party
+code we have no source for (Engine's S3TC), and the resources, read from the
+local game install. configure.py says how. tools/check_release checks each
+binary's exports and imports against the original.
+
+Needs what the matching build needs, including the DirectX 7 SDK files
+from tools/setup_directx.
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env  # noqa: E402
+
+
+def run(*cmd: str) -> None:
+    if subprocess.run(list(cmd), cwd=env.REPO).returncode:
+        sys.exit(f"build_release: {' '.join(cmd)} failed")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--smoke", action="store_true", help="run the smoke test with the release binaries")
+    ap.add_argument("maps", nargs="*", help="maps for the smoke test (default: all)")
+    args = ap.parse_args()
+    if args.maps and not args.smoke:
+        ap.error("maps are only used with --smoke")
+
+    tools = env.REPO / "tools"
+    run(str(env.REPO / "configure.py"))
+    run("ninja", "release")
+    out = env.REPO / "build" / "release" / "system"
+    print(f"build_release: {', '.join(sorted(p.name for p in out.iterdir()))} in {out}")
+    if args.smoke:
+        run(str(tools / "make_test_copy"), "--overlay", str(out))
+        run(str(tools / "smoke_test"), *args.maps)
+
+
+if __name__ == "__main__":
+    main()

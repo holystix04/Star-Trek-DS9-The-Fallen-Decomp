@@ -1,0 +1,1155 @@
+# Engine.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Split into its source files, in link order. Engine was compiled with /Gy
+# (/O2): each function is a section of its own, and the incremental linker
+# padded each one by a quarter of its size. The file boundaries come from the
+# static initialiser table (one padded run per file), the order of guard
+# names in .rdata, the exception funclets and tables, and the source paths
+# in the assertions. The CTVEUn* names are our own, as are the CTVE_* ones:
+# the binary names only the files that assert. The import thunks for Core,
+# the texture compressor (S3TC) and the C3D library's objects follow unpadded
+# and without jump-table entries. The library's members sit in the order the
+# link pulled them in; Miles.dll and Render.dll hold the same ones in other
+# orders, which shows where each begins. C3DFlic is linked only here.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place; the C runtime stubs, the import thunks and
+# the export directory are the "crt" unit. .data$y and .data$z hold strings
+# an incremental relink moved to the end of .data.
+
+[module]
+name = "Engine"
+binary = "system/Engine.dll"
+base = 0x10300000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x104BAF45
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib", "advapi32.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/STACK:3000000", "/MERGE:.CRT=.data"]
+# Epic's Engine.dsp, 8-bit.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2",
+          "/DENGINE_API=__declspec(dllexport)", "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc", "../Inc", "C3D/src"]
+# Engine.cpp creates the project's precompiled header (it alone holds the
+# inline members of every exported class); the other files read it.
+pch = { header = "EnginePrivate.h", source = "Engine/Src/Engine.cpp" }
+# tools/check_headers: everything that declares exported names.
+headers = ["EnginePrivate.h", "UnRender.h", "UnNet.h", "UnParams.h", "Palette.h"]
+groups = [
+	[".text$a",  0x10301000],  # incremental jump table
+	[".text$b",  0x10308D50],  # the source files' code, the C3D library
+	[".text$c",  0x104BABB0],  # import thunks, C runtime stubs
+	[".text$p",  0x104BB070],  # the linker's padding after the code, shared out as each unit's room to grow
+	[".text$x",  0x104CB410],  # exception-handling funclets
+	[".text$y",  0x104E0770],  # more padding: the C3D library's room to grow
+	[".rdata$a", 0x104E3000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x104F00D4],  # C runtime
+	[".rdata$x", 0x104F05E0],  # exception-handling tables
+	[".rdata$y", 0x10518C60],  # padding: room for exception tables
+	[".rdata$z", 0x1051D220],  # export directory
+	[".CRT$XCA", 0x10548000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x10548104],  # static initialisers
+	[".CRT$XCZ", 0x10548DE8],  # C runtime: the other initialiser tables
+	[".data$a",  0x10549210],
+	[".data$b",  0x10554310],  # RTTI of type_info
+	[".data$y",  0x10554330],
+	[".data$z",  0x105543A8],
+	[".bss",     0x10554998],
+	[".idata",   0x10672000],
+]
+
+[header]
+pe_offset = 0xe0
+reloc_vsize = 0x252da
+rich = [[0xe, 7299, 4], [0xa, 8447, 4], [0x0, 0, 2], [0x1, 0, 565], [0xb, 8447, 78], [0x4, 8447, 6]]
+directories = { export = [0x21d220, 0x2a604], import = [0x372000, 0x3c], iat = [0x372b28, 0xaec] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10301000, 0x10308D50],
+]
+
+[[unit]]
+name = "AStatLog"
+source = "Engine/Src/AStatLog.cpp"
+swapped = true
+ranges = [
+	[0x10308D50, 0x103257C0],
+	[0x104BB070, 0x104BBC70],
+	[0x104CB410, 0x104D1030],
+	[0x104E3000, 0x104E7E6C],
+	[0x104F05E0, 0x104F6418],
+	[0x10548104, 0x10548110],
+	[0x10549210, 0x105493E0],
+	[0x10554998, 0x105551D0],
+]
+guests = [[0x10549300, 0x10549304]]  # a string of CTVE_Dialog.cpp and CTVE_Hud.cpp
+
+[[unit]]
+name = "C3DEngine"
+source = "Engine/Src/C3DEngine.cpp"
+swapped = true
+ranges = [
+	[0x103257C0, 0x1032F110],
+	[0x104BBC70, 0x104BC070],
+	[0x104D1030, 0x104D1530],
+	[0x104E7E6C, 0x104E824C],
+	[0x104F6418, 0x104F6D28],
+	[0x10548110, 0x1054811C],
+	[0x105493E0, 0x105497C8],
+	[0x105551D0, 0x105557D0],
+]
+# Strings of CTVE_Dialog.cpp and UnLevAct.cpp.
+guests = [[0x10549438, 0x1054943C], [0x105494D0, 0x105494DC], [0x10549560, 0x1054956C], [0x105495A4, 0x105495AC],
+	[0x1054960C, 0x10549618], [0x10549684, 0x10549694]]
+
+[[unit]]
+name = "CTVE_ChainSpark"
+source = "Engine/Src/CTVE_ChainSpark.cpp"
+swapped = true
+ranges = [
+	[0x1032F110, 0x1032FE40],
+	[0x104BC070, 0x104BC270],
+	[0x104D1530, 0x104D1560],
+	[0x104E824C, 0x104E82EC],
+	[0x104F6D28, 0x104F6E90],
+	[0x1054811C, 0x10548128],
+	[0x105497C8, 0x105497DC],
+	[0x105557D0, 0x10555DD0],
+]
+
+[[unit]]
+name = "CTVE_Dialog"
+source = "Engine/Src/CTVE_Dialog.cpp"
+swapped = true
+ranges = [
+	[0x1032FE40, 0x1033EED0],
+	[0x104BC270, 0x104BC970],
+	[0x104D1560, 0x104D2580],
+	[0x104E82EC, 0x104E8688],
+	[0x104F6E90, 0x104F85B8],
+	[0x10548128, 0x10548134],
+	[0x105497DC, 0x1054A564],
+	[0x105543A8, 0x10554998],
+	[0x10555DD0, 0x105563D0],
+]
+guests = [[0x10549A00, 0x10549A18], [0x10549F10, 0x10549F20]]  # strings of UnLevAct.cpp
+
+[[unit]]
+name = "CTVE_DialogInput"
+source = "Engine/Src/CTVE_DialogInput.cpp"
+swapped = true
+ranges = [
+	[0x1033EED0, 0x10341520],
+	[0x104BC970, 0x104BCB70],
+	[0x104D2580, 0x104D25D0],
+	[0x104E8688, 0x104E8738],
+	[0x104F85B8, 0x104F86A0],
+	[0x10548134, 0x10548140],
+	[0x1054A564, 0x1054A5BC],
+	[0x105563D0, 0x105569D0],
+]
+
+[[unit]]
+name = "CTVE_Document"
+source = "Engine/Src/CTVE_Document.cpp"
+swapped = true
+ranges = [
+	[0x10341520, 0x10342D80],
+	[0x104BCB70, 0x104BCD70],
+	[0x104D25D0, 0x104D2920],
+	[0x104E8738, 0x104E875C],
+	[0x104F86A0, 0x104F8A70],
+	[0x10548140, 0x1054814C],
+	[0x1054A5BC, 0x1054A684],
+	[0x105569D0, 0x10556FD0],
+]
+
+[[unit]]
+name = "CTVE_Hud"
+source = "Engine/Src/CTVE_Hud.cpp"
+swapped = true
+ranges = [
+	[0x10342D80, 0x103442C0],
+	[0x104BCD70, 0x104BCF70],
+	[0x104D2920, 0x104D2C10],
+	[0x104E875C, 0x104E87C8],
+	[0x104F8A70, 0x104F8E58],
+	[0x1054814C, 0x10548158],
+	[0x1054A684, 0x1054A6DC],
+	[0x10556FD0, 0x105575D0],
+]
+
+[[unit]]
+name = "CTVE_Sparks"
+source = "Engine/Src/CTVE_Sparks.cpp"
+swapped = true
+ranges = [
+	[0x103442C0, 0x10344A80],
+	[0x104BCF70, 0x104BD170],
+	[0x104D2C10, 0x104D2C20],
+	[0x104E87C8, 0x104E87F0],
+	[0x104F8E58, 0x104F8ED0],
+	[0x10548158, 0x10548164],
+	[0x1054A6DC, 0x1054A6EC],
+	[0x105575D0, 0x10557BD0],
+]
+
+[[unit]]
+name = "CTVE_Spline"
+source = "Engine/Src/CTVE_Spline.cpp"
+swapped = true
+ranges = [
+	[0x10344A80, 0x10349150],
+	[0x104BD170, 0x104BD470],
+	[0x104D2C20, 0x104D2D10],
+	[0x104E87F0, 0x104E896C],
+	[0x104F8ED0, 0x104F94A8],
+	[0x10548164, 0x10548194],
+	[0x1054A6EC, 0x1054A754],
+	[0x10557BD0, 0x105599B0],
+]
+
+[[unit]]
+name = "CTVE_Weather"
+source = "Engine/Src/CTVE_Weather.cpp"
+swapped = true
+ranges = [
+	[0x10349150, 0x1034B0A0],
+	[0x104BD470, 0x104BD670],
+	[0x104D2D10, 0x104D2D30],
+	[0x104E896C, 0x104E89E4],
+	[0x104F94A8, 0x104F9598],
+	[0x10548194, 0x105481A0],
+	[0x1054A754, 0x1054A780],
+	[0x105599B0, 0x10559FB0],
+]
+
+[[unit]]
+name = "CTVEUnPath"
+source = "Engine/Src/CTVEUnPath.cpp"
+swapped = true
+ranges = [
+	[0x1034B0A0, 0x1034DAB0],
+	[0x104BD670, 0x104BDA70],
+	[0x104D2D30, 0x104D2DC0],
+	[0x104E89E4, 0x104E8B98],
+	[0x104F9598, 0x104F99D0],
+	[0x1054A780, 0x1054A8E4],
+]
+
+[[unit]]
+name = "CTVEUnPawn"
+source = "Engine/Src/CTVEUnPawn.cpp"
+swapped = true
+ranges = [
+	[0x1034DAB0, 0x10358A90],
+	[0x104BDA70, 0x104BDD70],
+	[0x104D2DC0, 0x104D3D60],
+	[0x104E8B98, 0x104E938C],
+	[0x104F99D0, 0x104FAAF0],
+	[0x105481A0, 0x105481B8],
+	[0x1054A8E4, 0x1054A998],
+	[0x10559FB0, 0x1055ABC0],
+]
+
+[[unit]]
+name = "CTVEUnPhysic"
+source = "Engine/Src/CTVEUnPhysic.cpp"
+swapped = true
+ranges = [
+	[0x10358A90, 0x10372670],
+	[0x104BDD70, 0x104BE770],
+	[0x104D3D60, 0x104D4170],
+	[0x104E938C, 0x104E9F18],
+	[0x104FAAF0, 0x104FC968],
+	[0x1054A998, 0x1054AA44],
+]
+
+[[unit]]
+name = "CTVEUnScript"
+source = "Engine/Src/CTVEUnScript.cpp"
+swapped = true
+ranges = [
+	[0x10372670, 0x1037CE80],
+	[0x104BE770, 0x104BEC70],
+	[0x104D4170, 0x104D45B0],
+	[0x104E9F18, 0x104EA0A8],
+	[0x104FC968, 0x104FD230],
+	[0x105481B8, 0x10548248],
+	[0x1054AA44, 0x1054B0FC],
+	[0x1055ABC0, 0x105605A0],
+]
+guests = [[0x1054ACA8, 0x1054ACAC]]  # a string of UnLevAct.cpp
+
+[[unit]]
+name = "Engine"
+source = "Engine/Src/Engine.cpp"
+swapped = true
+ranges = [
+	[0x1037CE80, 0x103C4970],
+	[0x104BEC70, 0x104C0670],
+	[0x104D45B0, 0x104D84E0],
+	[0x104EA0A8, 0x104EA158],
+	[0x104FD230, 0x10500AB8],
+	[0x10548248, 0x1054824C],
+	[0x1054B0FC, 0x1054B188],
+	[0x105605A0, 0x10573958],
+]
+
+[[unit]]
+name = "palette"
+source = "Engine/Src/palette.cpp"
+swapped = true
+pch = false  # it includes only Core.h
+ranges = [
+	[0x103C4970, 0x103C8290],
+	[0x104C0670, 0x104C0970],
+	[0x1054B188, 0x1054B1E4],
+	[0x10573958, 0x10610328],
+]
+
+[[unit]]
+name = "ULodMesh"
+source = "Engine/Src/ULodMesh.cpp"
+swapped = true
+ranges = [
+	[0x103C8290, 0x103CA0E0],
+	[0x104C0970, 0x104C0B70],
+	[0x104D84E0, 0x104D8610],
+	[0x104EA158, 0x104EA1EC],
+	[0x10500AB8, 0x10500E60],
+	[0x1054824C, 0x10548258],
+	[0x1054B1E4, 0x1054B1F0],
+	[0x10610328, 0x10610920],
+]
+
+[[unit]]
+name = "UnActCol"
+source = "Engine/Src/UnActCol.cpp"
+swapped = true
+ranges = [
+	[0x103CA0E0, 0x103CC2C0],
+	[0x104C0B70, 0x104C0D70],
+	[0x104D8610, 0x104D8750],
+	[0x104EA1EC, 0x104EA40C],
+	[0x10500E60, 0x105013A0],
+	[0x1054B1F0, 0x1054B2C0],
+	[0x10610920, 0x1064A2E0],
+]
+
+[[unit]]
+name = "UnActor"
+source = "Engine/Src/UnActor.cpp"
+swapped = true
+ranges = [
+	[0x103CC2C0, 0x103D6840],
+	[0x104C0D70, 0x104C1270],
+	[0x104D8750, 0x104D89B0],
+	[0x104EA40C, 0x104EA6EC],
+	[0x105013A0, 0x10501F38],
+	[0x10548258, 0x10548408],
+	[0x1054B2C0, 0x1054BF70],
+	[0x1064A2E0, 0x1065A768],
+]
+
+[[unit]]
+name = "UnAudio"
+source = "Engine/Src/UnAudio.cpp"
+swapped = true
+ranges = [
+	[0x103D6840, 0x103D7BA0],
+	[0x104C1270, 0x104C1470],
+	[0x104D89B0, 0x104D8A40],
+	[0x104EA6EC, 0x104EA86C],
+	[0x10501F38, 0x10502370],
+	[0x10548408, 0x10548424],
+	[0x1054BF70, 0x1054BFC8],
+	[0x1065A768, 0x1065B968],
+]
+
+[[unit]]
+name = "UnCamera"
+source = "Engine/Src/UnCamera.cpp"
+swapped = true
+ranges = [
+	[0x103D7BA0, 0x103DB8E0],
+	[0x104C1470, 0x104C1770],
+	[0x104D8A40, 0x104D8C10],
+	[0x104EA86C, 0x104EADE4],
+	[0x10502370, 0x10502E48],
+	[0x10548424, 0x10548430],
+	[0x1054BFC8, 0x1054C350],
+	[0x1065B968, 0x1065BF68],
+]
+
+[[unit]]
+name = "UnCamMgr"
+source = "Engine/Src/UnCamMgr.cpp"
+swapped = true
+ranges = [
+	[0x103DB8E0, 0x103DCBD0],
+	[0x104C1770, 0x104C1970],
+	[0x104D8C10, 0x104D8CF0],
+	[0x104EADE4, 0x104EB0D8],
+	[0x10502E48, 0x10503208],
+	[0x10548430, 0x1054843C],
+	[0x1054C350, 0x1054C540],
+	[0x1065BF68, 0x1065C568],
+]
+
+[[unit]]
+name = "UnCanvas"
+source = "Engine/Src/UnCanvas.cpp"
+swapped = true
+ranges = [
+	[0x103DCBD0, 0x103E13A0],
+	[0x104C1970, 0x104C1C70],
+	[0x104D8CF0, 0x104D8FB0],
+	[0x104EB0D8, 0x104EB38C],
+	[0x10503208, 0x10503C70],
+	[0x1054843C, 0x10548484],
+	[0x1054C540, 0x1054C66C],
+	[0x1065C568, 0x1065CB78],
+]
+
+[[unit]]
+name = "UnCon"
+source = "Engine/Src/UnCon.cpp"
+swapped = true
+ranges = [
+	[0x103E13A0, 0x103E1D10],
+	[0x104C1C70, 0x104C1E70],
+	[0x104D8FB0, 0x104D90A0],
+	[0x104EB38C, 0x104EB40C],
+	[0x10503C70, 0x10503E78],
+	[0x10548484, 0x10548498],
+	[0x1054C66C, 0x1054C6F8],
+	[0x1065CB78, 0x1065D380],
+]
+
+[[unit]]
+name = "UnDynBsp"
+source = "Engine/Src/UnDynBsp.cpp"
+swapped = true
+ranges = [
+	[0x103E1D10, 0x103E4FC0],
+	[0x104C1E70, 0x104C2170],
+	[0x104D90A0, 0x104D9260],
+	[0x104EB40C, 0x104EB678],
+	[0x10503E78, 0x10504638],
+	[0x10548498, 0x105484A4],
+	[0x1054C6F8, 0x1054C830],
+	[0x1065D380, 0x1065D980],
+]
+
+[[unit]]
+name = "UnEngine"
+source = "Engine/Src/UnEngine.cpp"
+swapped = true
+ranges = [
+	[0x103E4FC0, 0x103EB850],
+	[0x104C2170, 0x104C2570],
+	[0x104D9260, 0x104D94B0],
+	[0x104EB678, 0x104EB868],
+	[0x10504638, 0x10504CD8],
+	[0x105484A4, 0x10548BD4],
+	[0x1054C830, 0x1054D91C],
+	[0x1065D980, 0x1065FB90],
+]
+guests = [[0x1054CB88, 0x1054CB9C], [0x1054CBBC, 0x1054CBCC]]  # strings of UnLevAct.cpp
+
+[[unit]]
+name = "UnFont"
+source = "Engine/Src/UnFont.cpp"
+swapped = true
+ranges = [
+	[0x103EB850, 0x103EC110],
+	[0x104C2570, 0x104C2770],
+	[0x104D94B0, 0x104D9520],
+	[0x104EB868, 0x104EB8D8],
+	[0x10504CD8, 0x10504F60],
+	[0x10548BD4, 0x10548BE0],
+	[0x1054D91C, 0x1054D988],
+	[0x1065FB90, 0x10660190],
+]
+
+[[unit]]
+name = "UnFPoly"
+source = "Engine/Src/UnFPoly.cpp"
+swapped = true
+ranges = [
+	[0x103EC110, 0x103EEB50],
+	[0x104C2770, 0x104C2970],
+	[0x104D9520, 0x104D95C0],
+	[0x104EB8D8, 0x104EBA30],
+	[0x10504F60, 0x10505410],
+	[0x10548BE0, 0x10548BEC],
+	[0x1054D988, 0x1054DB7C],
+	[0x10660190, 0x10660790],
+]
+
+[[unit]]
+name = "UnGame"
+source = "Engine/Src/UnGame.cpp"
+swapped = true
+ranges = [
+	[0x103EEB50, 0x103FA090],
+	[0x104C2970, 0x104C2E70],
+	[0x104D95C0, 0x104D9F30],
+	[0x104EBA30, 0x104EC068],
+	[0x10505410, 0x10506FB8],
+	[0x10548BEC, 0x10548BF8],
+	[0x1054DB7C, 0x1054E588],
+	[0x10660790, 0x10660DB8],
+]
+
+[[unit]]
+name = "UnIn"
+source = "Engine/Src/UnIn.cpp"
+swapped = true
+ranges = [
+	[0x103FA090, 0x103FC0A0],
+	[0x104C2E70, 0x104C3070],
+	[0x104D9F30, 0x104DA060],
+	[0x104EC068, 0x104EC454],
+	[0x10506FB8, 0x10507630],
+	[0x10548BF8, 0x10548C04],
+	[0x1054E588, 0x1054E6E0],
+	[0x10660DB8, 0x106613B8],
+]
+
+[[unit]]
+name = "UnLevAct"
+source = "Engine/Src/UnLevAct.cpp"
+swapped = true
+ranges = [
+	[0x103FC0A0, 0x10404280],
+	[0x104C3070, 0x104C3470],
+	[0x104DA060, 0x104DA260],
+	[0x104EC454, 0x104EC7B4],
+	[0x10507630, 0x105084A0],
+	[0x1054E6E0, 0x1054EC28],
+	[0x10554330, 0x105543A8],
+]
+
+[[unit]]
+name = "UnLevel"
+source = "Engine/Src/UnLevel.cpp"
+swapped = true
+ranges = [
+	[0x10404280, 0x1040B570],
+	[0x104C3470, 0x104C3870],
+	[0x104DA260, 0x104DA990],
+	[0x104EC7B4, 0x104ECC34],
+	[0x105084A0, 0x10509DF0],
+	[0x10548C04, 0x10548C18],
+	[0x1054EC28, 0x1054F384],
+	[0x106613B8, 0x10661FB8],
+]
+
+[[unit]]
+name = "UnLevTic"
+source = "Engine/Src/UnLevTic.cpp"
+swapped = true
+ranges = [
+	[0x1040B570, 0x1040FA50],
+	[0x104C3870, 0x104C3B70],
+	[0x104DA990, 0x104DAA90],
+	[0x104ECC34, 0x104ECE6C],
+	[0x10509DF0, 0x1050A5D0],
+	[0x1054F384, 0x1054F534],
+]
+
+[[unit]]
+name = "UnMesh"
+source = "Engine/Src/UnMesh.cpp"
+swapped = true
+ranges = [
+	[0x1040FA50, 0x10413CB0],
+	[0x104C3B70, 0x104C3E70],
+	[0x104DAA90, 0x104DAD70],
+	[0x104ECE6C, 0x104ECFD4],
+	[0x1050A5D0, 0x1050AF10],
+	[0x10548C18, 0x10548C24],
+	[0x1054F534, 0x1054F53C],
+	[0x10661FB8, 0x106625B8],
+]
+
+[[unit]]
+name = "UnModel"
+source = "Engine/Src/UnModel.cpp"
+swapped = true
+ranges = [
+	[0x10413CB0, 0x10419160],
+	[0x104C3E70, 0x104C4170],
+	[0x104DAD70, 0x104DB300],
+	[0x104ECFD4, 0x104ED438],
+	[0x1050AF10, 0x1050C210],
+	[0x10548C24, 0x10548C54],
+	[0x1054F53C, 0x1054F610],
+	[0x106625B8, 0x106643B8],
+]
+
+[[unit]]
+name = "UnMover"
+source = "Engine/Src/UnMover.cpp"
+swapped = true
+ranges = [
+	[0x10419160, 0x10419FE0],
+	[0x104C4170, 0x104C4370],
+	[0x104DB300, 0x104DB370],
+	[0x104ED438, 0x104ED504],
+	[0x1050C210, 0x1050C498],
+	[0x10548C54, 0x10548C60],
+	[0x1054F610, 0x1054F618],
+	[0x106643B8, 0x106649B8],
+]
+
+[[unit]]
+name = "UnParams"
+source = "Engine/Src/UnParams.cpp"
+swapped = true
+ranges = [
+	[0x10419FE0, 0x1041A650],
+	[0x104C4370, 0x104C4570],
+	[0x104DB370, 0x104DB3C0],
+	[0x104ED504, 0x104ED550],
+	[0x1050C498, 0x1050C6F0],
+	[0x1054F618, 0x1054F63C],
+]
+
+[[unit]]
+name = "UnPawn"
+source = "Engine/Src/UnPawn.cpp"
+swapped = true
+ranges = [
+	[0x1041A650, 0x10427A80],
+	[0x104C4570, 0x104C4B70],
+	[0x104DB3C0, 0x104DB870],
+	[0x104ED550, 0x104ED960],
+	[0x1050C6F0, 0x1050D638],
+	[0x10548C60, 0x10548C94],
+	[0x1054F63C, 0x1054F8D0],
+	[0x106649B8, 0x106655D0],
+]
+
+[[unit]]
+name = "UnPhysic"
+source = "Engine/Src/UnPhysic.cpp"
+swapped = true
+ranges = [
+	[0x10427A80, 0x10436D80],
+	[0x104C4B70, 0x104C5270],
+	[0x104DB870, 0x104DB9B0],
+	[0x104ED960, 0x104EDB74],
+	[0x1050D638, 0x1050DE70],
+	[0x1054F8D0, 0x1054F940],
+	[0x106655D0, 0x106655E0],
+]
+
+[[unit]]
+name = "UnPlayer"
+source = "Engine/Src/UnPlayer.cpp"
+swapped = true
+ranges = [
+	[0x10436D80, 0x10437250],
+	[0x104C5270, 0x104C5470],
+	[0x104DB9B0, 0x104DB9E0],
+	[0x104EDB74, 0x104EDBB4],
+	[0x1050DE70, 0x1050DFD8],
+	[0x10548C94, 0x10548CA0],
+	[0x1054F940, 0x1054F94C],
+	[0x106655E0, 0x10665BE0],
+]
+
+[[unit]]
+name = "UnPrim"
+source = "Engine/Src/UnPrim.cpp"
+swapped = true
+ranges = [
+	[0x10437250, 0x104384F0],
+	[0x104C5470, 0x104C5670],
+	[0x104DB9E0, 0x104DBA20],
+	[0x104EDBB4, 0x104EDC8C],
+	[0x1050DFD8, 0x1050E1B8],
+	[0x10548CA0, 0x10548CAC],
+	[0x1054F94C, 0x1054F95C],
+	[0x10665BE0, 0x106661D8],
+]
+
+[[unit]]
+name = "UnReach"
+source = "Engine/Src/UnReach.cpp"
+swapped = true
+ranges = [
+	[0x104384F0, 0x10439150],
+	[0x104C5670, 0x104C5870],
+	[0x104DBA20, 0x104DBA60],
+	[0x104EDC8C, 0x104EDD5C],
+	[0x1050E1B8, 0x1050E398],
+]
+
+[[unit]]
+name = "UnRenderIterator"
+source = "Engine/Src/UnRenderIterator.cpp"
+swapped = true
+ranges = [
+	[0x10439150, 0x10439330],
+	[0x104C5870, 0x104C5A70],
+	[0x104DBA60, 0x104DBA80],
+	[0x104EDD5C, 0x104EDE20],
+	[0x1050E398, 0x1050E418],
+	[0x1054F95C, 0x1054FA28],
+]
+
+[[unit]]
+name = "UnRoute"
+source = "Engine/Src/UnRoute.cpp"
+swapped = true
+ranges = [
+	[0x10439330, 0x1043CA00],
+	[0x104C5A70, 0x104C5D70],
+	[0x104DBA80, 0x104DBB60],
+	[0x104EDE20, 0x104EE038],
+	[0x1050E418, 0x1050EAA8],
+	[0x1054FA28, 0x1054FA84],
+]
+
+[[unit]]
+name = "UnScript"
+source = "Engine/Src/UnScript.cpp"
+swapped = true
+ranges = [
+	[0x1043CA00, 0x10456E50],
+	[0x104C5D70, 0x104C6770],
+	[0x104DBB60, 0x104DC470],
+	[0x104EE038, 0x104EE3AC],
+	[0x1050EAA8, 0x1050FED0],
+	[0x10548CAC, 0x10548CC0],
+	[0x1054FA84, 0x105517C4],
+	[0x106661D8, 0x106663C0],
+]
+
+[[unit]]
+name = "UnScrTex"
+source = "Engine/Src/UnScrTex.cpp"
+swapped = true
+ranges = [
+	[0x10456E50, 0x104594A0],
+	[0x104C6770, 0x104C6970],
+	[0x104DC470, 0x104DC670],
+	[0x104EE3AC, 0x104EE54C],
+	[0x1050FED0, 0x105104F8],
+	[0x10548CC0, 0x10548CE4],
+	[0x105517C4, 0x10551890],
+	[0x106663C0, 0x106669C8],
+]
+
+[[unit]]
+name = "UnTex"
+source = "Engine/Src/UnTex.cpp"
+swapped = true
+ranges = [
+	[0x104594A0, 0x1045E730],
+	[0x104C6970, 0x104C6C70],
+	[0x104DC670, 0x104DC8D0],
+	[0x104EE54C, 0x104EE8EC],
+	[0x105104F8, 0x10511220],
+	[0x10548CE4, 0x10548D14],
+	[0x10551890, 0x105519E4],
+	[0x106669C8, 0x106687C8],
+]
+
+[[unit]]
+name = "UnTrace"
+source = "Engine/Src/UnTrace.cpp"
+swapped = true
+ranges = [
+	[0x1045E730, 0x10464660],
+	[0x104C6C70, 0x104C6F70],
+	[0x104DC8D0, 0x104DC960],
+	[0x104EE8EC, 0x104EEA3C],
+	[0x10511220, 0x10511658],
+	[0x105519E4, 0x10551A38],
+	[0x106687C8, 0x106687D8],
+]
+
+[[unit]]
+name = "UnURL"
+source = "Engine/Src/UnURL.cpp"
+swapped = true
+ranges = [
+	[0x10464660, 0x10467E60],
+	[0x104C6F70, 0x104C7270],
+	[0x104DC960, 0x104DCBC0],
+	[0x104EEA3C, 0x104EEB4C],
+	[0x10511658, 0x10511D88],
+	[0x10548D14, 0x10548D40],
+	[0x10551A38, 0x10551B6C],
+	[0x106687D8, 0x10668890],
+]
+
+[[unit]]
+name = "UnBunch"
+source = "Engine/Src/UnBunch.cpp"
+swapped = true
+ranges = [
+	[0x10467E60, 0x104682F0],
+	[0x104C7270, 0x104C7470],
+	[0x104DCBC0, 0x104DCC20],
+	[0x104EEB4C, 0x104EEBD4],
+	[0x10511D88, 0x10511FE8],
+	[0x10551B6C, 0x10551BE0],
+]
+
+[[unit]]
+name = "UnChan"
+source = "Engine/Src/UnChan.cpp"
+swapped = true
+ranges = [
+	[0x104682F0, 0x1046EEB0],
+	[0x104C7470, 0x104C7870],
+	[0x104DCC20, 0x104DD170],
+	[0x104EEBD4, 0x104EF1A4],
+	[0x10511FE8, 0x10513658],
+	[0x10548D40, 0x10548D68],
+	[0x10551BE0, 0x105523B8],
+	[0x10668890, 0x1066A0B8],
+]
+
+[[unit]]
+name = "UnConn"
+source = "Engine/Src/UnConn.cpp"
+swapped = true
+ranges = [
+	[0x1046EEB0, 0x104733E0],
+	[0x104C7870, 0x104C7B70],
+	[0x104DD170, 0x104DD690],
+	[0x104EF1A4, 0x104EF55C],
+	[0x10513658, 0x10514580],
+	[0x10548D68, 0x10548D74],
+	[0x105523B8, 0x10552A8C],
+	[0x1066A0B8, 0x1066A6B8],
+]
+
+[[unit]]
+name = "UnDemoPenLev"
+source = "Engine/Src/UnDemoPenLev.cpp"
+swapped = true
+ranges = [
+	[0x104733E0, 0x10474360],
+	[0x104C7B70, 0x104C7D70],
+	[0x104DD690, 0x104DD950],
+	[0x104EF55C, 0x104EF7CC],
+	[0x10514580, 0x10514900],
+	[0x10548D74, 0x10548D80],
+	[0x10552A8C, 0x10552BAC],
+	[0x1066A6B8, 0x1066ACB8],
+]
+
+[[unit]]
+name = "UnDemoRec"
+source = "Engine/Src/UnDemoRec.cpp"
+swapped = true
+ranges = [
+	[0x10474360, 0x10476330],
+	[0x104C7D70, 0x104C7F70],
+	[0x104DD950, 0x104DDA90],
+	[0x104EF7CC, 0x104EFA70],
+	[0x10514900, 0x10515128],
+	[0x10548D80, 0x10548D94],
+	[0x10552BAC, 0x10552E6C],
+	[0x1066ACB8, 0x1066B8B8],
+]
+
+[[unit]]
+name = "UnNetDrv"
+source = "Engine/Src/UnNetDrv.cpp"
+swapped = true
+ranges = [
+	[0x10476330, 0x10477B30],
+	[0x104C7F70, 0x104C8170],
+	[0x104DDA90, 0x104DDBF0],
+	[0x104EFA70, 0x104EFCD0],
+	[0x10515128, 0x105156F8],
+	[0x10548D94, 0x10548DA8],
+	[0x10552E6C, 0x10553068],
+	[0x1066B8B8, 0x1066C4B8],
+]
+
+[[unit]]
+name = "UnPenLev"
+source = "Engine/Src/UnPenLev.cpp"
+swapped = true
+ranges = [
+	[0x10477B30, 0x104794D0],
+	[0x104C8170, 0x104C8370],
+	[0x104DDBF0, 0x104DDE50],
+	[0x104EFCD0, 0x104EFF40],
+	[0x105156F8, 0x10515B70],
+	[0x10548DA8, 0x10548DBC],
+	[0x10553068, 0x10553278],
+	[0x1066C4B8, 0x1066D0B0],
+]
+
+# The incremental link's thunks for imports from Core.
+[[unit]]
+name = "Thunks"
+ranges = [
+	[0x104794D0, 0x10479FA0],
+]
+
+# The texture compressor (S3TC): third-party code, stays original.
+[[unit]]
+name = "S3TC"
+ranges = [
+	[0x10479FA0, 0x104803D0],
+	[0x104EFF40, 0x104EFFE8],
+	[0x10553278, 0x105535E0],
+	[0x1066D0B0, 0x1067171C],
+]
+
+[[unit]]
+name = "C3DBone"
+source = "C3D/src/C3DBone.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104803D0, 0x1048A8F0],
+	[0x104C8370, 0x104C9F80],
+	[0x104DDE50, 0x104DE2D0],
+	[0x104EFFE8, 0x104EFFF0],
+	[0x10515B70, 0x105160C8],
+	[0x10518C60, 0x10519460],
+	[0x105535E0, 0x105537D8],
+]
+
+[[unit]]
+name = "C3DString"
+source = "C3D/src/C3DString.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1048A8F0, 0x1048C000],
+	[0x104DE2D0, 0x104DE480],
+	[0x105160C8, 0x105162C8],
+	[0x105537D8, 0x105537F0],
+	[0x1067171C, 0x10671720],
+]
+
+[[unit]]
+name = "C3DBox3"
+source = "C3D/src/C3DBox3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1048C000, 0x1048CBA0],
+	[0x104C9F80, 0x104CA160],
+	[0x104DE480, 0x104DE4B0],
+	[0x105162C8, 0x10516300],
+	[0x105537F0, 0x10553808],
+]
+
+[[unit]]
+name = "C3DMeshState"
+source = "C3D/src/C3DMeshState.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1048CBA0, 0x10499730],
+	[0x104CA160, 0x104CA260],
+	[0x104DE4B0, 0x104DE850],
+	[0x104EFFF0, 0x104EFFF8],
+	[0x10516300, 0x10516778],
+	[0x10519460, 0x10519C60],
+	[0x10553808, 0x10553990],
+]
+
+[[unit]]
+name = "C3DGlobals"
+source = "C3D/src/C3DGlobals.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10499730, 0x104997C0],
+	[0x10548DBC, 0x10548DC0],
+	[0x10553990, 0x105539AC],
+	[0x10671720, 0x10671728],
+]
+
+[[unit]]
+name = "C3DMesh"
+source = "C3D/src/C3DMesh.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104997C0, 0x104AA970],
+	[0x104CA260, 0x104CAF40],
+	[0x104DE850, 0x104DFF30],
+	[0x104EFFF8, 0x104F0060],
+	[0x10516778, 0x10518270],
+	[0x10519C60, 0x1051AC60],
+	[0x105539AC, 0x10553F54],
+]
+
+[[unit]]
+name = "C3DTrMatrix"
+source = "C3D/src/C3DTrMatrix.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104AA970, 0x104AE070],
+	[0x104CAF40, 0x104CB2D0],
+	[0x104DFF30, 0x104DFF50],
+	[0x104F0060, 0x104F00A0],
+	[0x10518270, 0x10518298],
+	[0x10548DC0, 0x10548DC4],
+	[0x10553F54, 0x10553FB8],
+	[0x10671728, 0x10671760],
+]
+
+[[unit]]
+name = "C3DAnim"
+source = "C3D/src/C3DAnim.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104AE070, 0x104B3630],
+	[0x104CB2D0, 0x104CB410],
+	[0x104E0770, 0x104E1E50],
+	[0x104DFF50, 0x104E02B0],
+	[0x10518298, 0x105186C8],
+	[0x1051AC60, 0x1051B460],
+	[0x10553FB8, 0x10554164],
+]
+
+[[unit]]
+name = "C3DQuat"
+source = "C3D/src/C3DQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B3630, 0x104B53C0],
+	[0x104F00A0, 0x104F00C8],
+	[0x10548DC4, 0x10548DC8],
+	[0x10554164, 0x10554170],
+	[0x10671760, 0x10671770],
+]
+
+[[unit]]
+name = "C3DFlic"
+source = "C3D/src/C3DFlic.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B53C0, 0x104B5D80],
+	[0x104E02B0, 0x104E02F0],
+	[0x105186C8, 0x10518718],
+	[0x10554170, 0x10554198],
+]
+
+[[unit]]
+name = "C3DVect3"
+source = "C3D/src/C3DVect3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B5D80, 0x104B61A0],
+	[0x104F00C8, 0x104F00CC],
+]
+
+[[unit]]
+name = "C3DCylinder"
+source = "C3D/src/C3DCylinder.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B61A0, 0x104B6910],
+	[0x104E02F0, 0x104E0350],
+	[0x10518718, 0x10518798],
+	[0x10554198, 0x105541F0],
+]
+
+[[unit]]
+name = "C3DCompQuat"
+source = "C3D/src/C3DCompQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B6910, 0x104B84D0],
+	[0x104F00CC, 0x104F00D4],
+	[0x10548DC8, 0x10548DE8],
+	[0x105541F0, 0x10554238],
+	[0x10671770, 0x1067182C],
+]
+
+[[unit]]
+name = "C3DFile"
+source = "C3D/src/C3DFile.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B84D0, 0x104B8B80],
+	[0x104E0350, 0x104E0430],
+	[0x10518798, 0x105188B0],
+	[0x10554238, 0x105542E0],
+]
+
+[[unit]]
+name = "C3DVect2"
+source = "C3D/src/C3DVect2.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B8B80, 0x104B8E40],
+]
+
+[[unit]]
+name = "C3DError"
+source = "C3D/src/C3DError.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B8E40, 0x104B8F80],
+	[0x104E0430, 0x104E0450],
+	[0x105188B0, 0x105188D8],
+	[0x105542E0, 0x105542EC],
+]
+
+[[unit]]
+name = "C3DMan"
+source = "C3D/src/C3DMan.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x104B8F80, 0x104BABB0],
+	[0x104E1E50, 0x104E2BDB],
+	[0x104E0450, 0x104E0770],
+	[0x105188D8, 0x10518C60],
+	[0x1051B460, 0x1051D220],
+	[0x105542EC, 0x10554310],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x104BABB0, 0x104BB070],
+	[0x104F00D4, 0x104F05E0],
+	[0x1051D220, 0x10547824],
+	[0x10548000, 0x10548104],
+	[0x10548DE8, 0x10549210],
+	[0x10554310, 0x10554330],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10672000, 0x10678DAD],
+]

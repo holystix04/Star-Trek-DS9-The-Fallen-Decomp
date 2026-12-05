@@ -1,0 +1,321 @@
+# Miles.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Split into the incremental jump table, UnMiles.cpp, its import thunks and
+# the C3D library's objects. The incremental linker pads and thunks only the
+# module's own object (UnMiles); the library members follow it unpadded, in
+# the order the link pulled them in, and without jump-table entries. Their
+# boundaries come from the static initialiser table, the order of the data
+# each one references first (RTTI type descriptors, strings), and the order
+# the same objects appear in
+# Render.dll and Engine.dll, which pulled them in differently. The Rich
+# header counts 20 C++ objects: UnMiles, three of the C runtime's and the 16
+# C3D objects split out here. C3D file names other than C3DFile.cpp and
+# C3DMesh.cpp (the only two the binary names) are our own.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place; the C runtime stubs, the type_info RTTI and
+# the export directory are the "crt" unit.
+
+[module]
+name = "Miles"
+binary = "system/Miles.dll"
+base = 0x10600000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x10647303
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them); swapped C3D units refer to them by these names.
+imports = ["Core", "Engine"]
+libs = ["msvcrt.lib", "winmm.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# UnMiles.cpp's settings (the C3D units use config/C3D/library.toml's).
+# Calibrated on UnMiles' first 47 functions: /O2 (its /Gy pads every
+# function) with /Ob2, which inlines ProviderEnumName into its callers; no
+# precompiled header (the module has one source file).
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2",
+          "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc", "Engine/Inc", "C3D/src"]
+# tools/check_headers: everything that declares exported names.
+headers = ["MilesPrivate.h"]
+annotated_headers = ["Miles/Src/MilesPrivate.h"]
+groups = [
+	[".text",     0x10601000],  # the incremental jump table, UnMiles, the C3D library, C runtime stubs
+	[".text$p",   0x106474E0],  # the linker's padding after the code, shared out as each unit's room to grow
+	[".text$x",   0x106570E0],  # exception-handling funclets
+	[".rdata",    0x1065C000],  # read-only data: constants, RTTI of type_info
+	[".rdata$x",  0x1065D170],  # exception-handling tables
+	[".rdata$z",  0x10661888],  # export directory
+	[".CRT$XCA",  0x10664000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU",  0x10664104],  # static initialisers
+	[".CRT$XCZ",  0x1066413C],  # C runtime: the other initialiser tables
+	[".data",     0x10664560],
+	[".bss",      0x10666178],
+	[".idata",   0x10667000],
+]
+
+[header]
+pe_offset = 0xd8
+reloc_vsize = 0x44db
+rich = [[0xc, 7291, 1], [0xe, 7299, 1], [0xa, 8447, 4], [0x13, 8034, 2], [0x1, 0, 225], [0xb, 8447, 20], [0x4, 8447, 71]]
+directories = { export = [0x625b0, 0x15bc], import = [0x67000, 0x78], iat = [0x676ac, 0x634] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10601000, 0x106014E0],
+]
+
+[[unit]]
+name = "UnMiles"
+source = "Miles/Src/UnMiles.cpp"
+swapped = true
+ranges = [
+	[0x106014E0, 0x1060C120],
+	[0x106570E0, 0x106575D0],
+	[0x1065C000, 0x1065CCE0],
+	[0x1065D170, 0x1065E6A0],
+	[0x10664104, 0x10664110],
+	[0x10664560, 0x10665438],
+	[0x10666178, 0x10666B8C],
+]
+
+[[unit]]
+name = "thunks"
+ranges = [
+	[0x1060C120, 0x1060C5D0],
+]
+
+[[unit]]
+name = "C3DString"
+source = "C3D/src/C3DString.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1060C5D0, 0x1060DF30],
+	[0x106474E0, 0x106476E0],
+	[0x106575D0, 0x106577A0],
+	[0x1065E6A0, 0x1065E8D0],
+	[0x10665438, 0x1066545C],
+	[0x10666B8C, 0x10666B98],
+]
+
+[[unit]]
+name = "C3DMesh"
+source = "C3D/src/C3DMesh.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1060DF30, 0x10620600],
+	[0x106476E0, 0x1064A6E0],
+	[0x106577A0, 0x10658FE0],
+	[0x1065CCE0, 0x1065CD58],
+	[0x1065E8D0, 0x106605D8],
+	[0x1066545C, 0x10665A2C],
+]
+
+[[unit]]
+name = "C3DFile"
+source = "C3D/src/C3DFile.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10620600, 0x10620CB0],
+	[0x1064A6E0, 0x1064A7E0],
+	[0x10658FE0, 0x106590C0],
+	[0x106605D8, 0x106606F0],
+	[0x10665A2C, 0x10665AD0],
+]
+
+[[unit]]
+name = "C3DTrMatrix"
+source = "C3D/src/C3DTrMatrix.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10620CB0, 0x106243F0],
+	[0x1064A7E0, 0x1064ADE0],
+	[0x106590C0, 0x106590E0],
+	[0x1065CD58, 0x1065CDC0],
+	[0x106606F0, 0x10660718],
+	[0x10664110, 0x10664114],
+	[0x10665AD0, 0x10665B2C],
+	[0x10666B98, 0x10666BD0],
+]
+
+[[unit]]
+name = "C3DVect3"
+source = "C3D/src/C3DVect3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x106243F0, 0x10624810],
+	[0x1064ADE0, 0x1064AEE0],
+	[0x1065CDC0, 0x1065CDD0],
+]
+
+[[unit]]
+name = "C3DBone"
+source = "C3D/src/C3DBone.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10624810, 0x1062DF60],
+	[0x1064AEE0, 0x1064DEE0],
+	[0x106590E0, 0x106594A0],
+	[0x1065CDD0, 0x1065CDE8],
+	[0x10660718, 0x10660B58],
+	[0x10665B2C, 0x10665D18],
+]
+
+[[unit]]
+name = "C3DAnim"
+source = "C3D/src/C3DAnim.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1062DF60, 0x10633750],
+	[0x1064DEE0, 0x10650EE0],
+	[0x106594A0, 0x10659800],
+	[0x1065CDE8, 0x1065CDF8],
+	[0x10660B58, 0x10660F88],
+	[0x10665D18, 0x10665EDC],
+]
+
+[[unit]]
+name = "C3DError"
+source = "C3D/src/C3DError.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10633750, 0x10633890],
+	[0x10650EE0, 0x10650F60],
+	[0x10659800, 0x10659820],
+	[0x10660F88, 0x10660FB0],
+	[0x10665EDC, 0x10665EF4],
+]
+
+[[unit]]
+name = "C3DGlobals"
+source = "C3D/src/C3DGlobals.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10633890, 0x10633920],
+	[0x10650F60, 0x10650FE0],
+	[0x10664114, 0x10664118],
+	[0x10665EF4, 0x10665F14],
+	[0x10666BD0, 0x10666BD8],
+]
+
+[[unit]]
+name = "C3DMan"
+source = "C3D/src/C3DMan.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10633920, 0x10635550],
+	[0x10650FE0, 0x10651FE0],
+	[0x10659820, 0x10659B30],
+	[0x10660FB0, 0x10661330],
+	[0x10665F14, 0x10665F38],
+]
+
+[[unit]]
+name = "C3DMeshState"
+source = "C3D/src/C3DMeshState.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10635550, 0x10642100],
+	[0x10651FE0, 0x106543E0],
+	[0x10659B30, 0x10659EF0],
+	[0x1065CDF8, 0x1065CE00],
+	[0x10661330, 0x106617D0],
+	[0x10665F38, 0x10666098],
+]
+
+[[unit]]
+name = "C3DBox3"
+source = "C3D/src/C3DBox3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10642100, 0x10642CA0],
+	[0x106543E0, 0x106548E0],
+	[0x10659EF0, 0x10659F20],
+	[0x106617D0, 0x10661808],
+	[0x10666098, 0x106660B0],
+]
+
+[[unit]]
+name = "C3DCylinder"
+source = "C3D/src/C3DCylinder.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10642CA0, 0x10643410],
+	[0x106548E0, 0x106549E0],
+	[0x10659F20, 0x1065BA3B],
+	[0x10661808, 0x10661888],
+	[0x106660B0, 0x10666108],
+]
+
+[[unit]]
+name = "C3DQuat"
+source = "C3D/src/C3DQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10643410, 0x106451A0],
+	[0x106549E0, 0x10654DE0],
+	[0x1065CE00, 0x1065CE38],
+	[0x10664118, 0x1066411C],
+	[0x10666108, 0x10666114],
+	[0x10666BD8, 0x10666BE8],
+]
+
+[[unit]]
+name = "C3DCompQuat"
+source = "C3D/src/C3DCompQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x106451A0, 0x10646D80],
+	[0x10654DE0, 0x106551E0],
+	[0x1065CE38, 0x1065CE5C],
+	[0x1066411C, 0x1066413C],
+	[0x10666114, 0x10666160],
+	[0x10666BE8, 0x10666C68],
+]
+
+[[unit]]
+name = "C3DVect2"
+source = "C3D/src/C3DVect2.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10646D80, 0x10647040],
+	[0x106551E0, 0x106552E0],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x10647040, 0x106474E0],
+	[0x106552E0, 0x106570E0],
+	[0x1065CE5C, 0x1065D170],
+	[0x10661888, 0x10663B6C],
+	[0x10664000, 0x10664104],
+	[0x1066413C, 0x10664560],
+	[0x10666160, 0x10666178],
+	[0x10666C68, 0x10666C98],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10667000, 0x1066A678],
+]
+

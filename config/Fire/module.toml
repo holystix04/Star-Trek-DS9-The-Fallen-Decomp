@@ -1,0 +1,119 @@
+# Fire.dll: the procedural texture package (fire, water, waves, ice).
+#
+# One C++ source file and three hand-written assembly files. Everything
+# else in the image comes from the linker or from VC6's msvcrt.lib.
+
+[module]
+name = "Fire"
+binary = "system/Fire.dll"
+base = 0x10500000
+# Import libraries built from config/<name>/<name>.def, in link order.
+imports = ["Core", "Engine"]
+# Libraries from the toolchain, after the import libraries.
+libs = ["msvcrt.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386"]
+# How the C++ source is compiled: an 8-bit release build with Epic's flags.
+# /YX (automatic precompiled headers) matters: it makes the compiler emit the
+# exported classes' inline members after the rest of the code, as the
+# original object has them.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2", "/YX",
+          "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc", "Engine/Inc", "Fire/Inc", "C3D/src"]
+
+# The section groups the linker built the image from, in address order.
+# Each runs to the start of the next one, or to the end of its section.
+# Every object gets one section per group it has bytes in, named after the
+# group, so the linker sorts them back into the same places.
+groups = [
+	[".text",    0x10501000],
+	[".text$x",  0x1050ED90],  # exception-handling funclets
+	[".idata$5", 0x10510000],  # import address table
+	[".rdata",   0x105101B0],
+	[".rdata$r", 0x10510C58],  # run-time type information
+	[".xdata$x", 0x10510CA0],  # exception-handling tables
+	[".idata",   0x105122F0],  # import directory and names
+	[".edata",   0x10513250],  # export directory
+	[".CRT$XCA", 0x10515000],
+	[".CRT$XCU", 0x10515004],  # static initialisers
+	[".CRT$XCZ", 0x10515034],
+	[".CRT$XIA", 0x10515038],
+	[".CRT$XIZ", 0x1051503C],
+	[".data",    0x10515040],
+	[".bss",     0x10517158],
+]
+# Groups holding code that runs from data: the asm routines patch
+# themselves, so they live in .data. Ghidra treats these groups as code
+# while delinking; the objects keep the original section flags.
+code_in = [".data"]
+
+# Each unit is one object: [start, end) ranges, in link order.
+# A unit with a source is delinked into build/<Module>/orig/; "library" and "linker"
+# units are what the link itself brings in, and are never delinked.
+
+[[unit]]
+name = "UnFractal"
+source = "Fire/Src/UnFractal.cpp"
+swapped = true
+comp_id = [0x0B, 8447]     # C++ compiler, build 8447
+externs = ["__fltused"]    # the compiler's marker for floating-point use
+discarded_relocs = 283     # .reloc was sized for these; /OPT:REF dropped them
+ranges = [
+	[0x10501000, 0x1050E8A0],
+	[0x1050ED90, 0x1050F501],
+	[0x105101B0, 0x10510C30],
+	[0x10510CA0, 0x105122F0],
+	[0x10515004, 0x10515034],
+	[0x10515040, 0x10515350],
+	[0x10517158, 0x105194E4],
+]
+
+[[unit]]
+name = "UnFire"
+source = "Fire/Src/UnFire.asm"
+swapped = true
+ranges = [
+	[0x1050E8A0, 0x1050E910],
+	[0x10515350, 0x105159A0],
+]
+
+[[unit]]
+name = "UnFireP2"
+source = "Fire/Src/UnFireP2.asm"
+swapped = true
+ranges = [
+	[0x1050E910, 0x1050E980],
+	[0x105159A0, 0x10516010],
+]
+
+[[unit]]
+name = "UnWater"
+source = "Fire/Src/UnWater.asm"
+swapped = true
+ranges = [
+	[0x1050E980, 0x1050E9E8],
+	[0x10516010, 0x10517140],
+]
+
+[[unit]]
+name = "import thunks and msvcrt.lib"
+kind = "library"
+ranges = [
+	[0x1050E9E8, 0x1050ED90],
+	[0x10510C30, 0x10510C58],
+	[0x10510C58, 0x10510CA0],
+	[0x10515000, 0x10515004],
+	[0x10515034, 0x10515038],
+	[0x10515038, 0x1051503C],
+	[0x1051503C, 0x10515040],
+	[0x10517140, 0x10517158],
+	[0x105194E4, 0x105194F8],
+]
+
+[[unit]]
+name = "import and export tables"
+kind = "linker"
+ranges = [
+	[0x10510000, 0x105101B0],
+	[0x105122F0, 0x10513250],
+	[0x10513250, 0x10514A41],
+]

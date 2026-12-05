@@ -1,0 +1,78 @@
+# MeTaLDrv.dll: the S3 MeTaL render device. Unlike the other binaries it was
+# linked normally, but it is rebuilt in the frozen layout too:
+# all code and data delinked as they stand, the import tables included, so
+# the delink build needs no import library for metal.dll. tools/fixheader
+# sets the header fields. Drafted by tools/survey --frozen.
+#
+# One source file, UnMeTaL.cpp (the path its assertions record). The C
+# runtime (with the import thunks and tables and the export directory) is a
+# unit of its own. The image's sections are split into groups so the linker
+# puts each object's pieces back in place.
+
+[module]
+name = "MeTaLDrv"
+binary = "system/MeTaLDrv.dll"
+base = 0x10600000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x1060796F
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# Epic's driver flags, 8-bit.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2",
+          "/DNDEBUG", "/D_WINDOWS", "/DWIN32", "/DThisPackage=MeTaLDrv"]
+includes = ["Core/Inc", "Engine/Inc", "C3D/src", "MeTaLDrv/Inc", "cache:directx7/Inc"]
+# tools/check_headers: everything that declares exported names.
+headers = ["UnMeTaL.h"]
+groups = [
+	[".text$a",  0x10601000],  # UnMeTaL's code
+	[".text$b",  0x10607590],  # import thunks, C runtime
+	[".text$x",  0x10607A2A],  # exception-handling funclets
+	[".rdata$a", 0x10608000],  # import address table
+	[".rdata$b", 0x106081F0],  # read-only data: guard names, vtables, constants
+	[".rdata$c", 0x10608770],  # C runtime, RTTI of type_info
+	[".rdata$x", 0x106087E0],  # exception-handling tables
+	[".rdata$z", 0x10609170],  # import directory and names, export directory
+	[".CRT$XCA", 0x1060C000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x1060C004],  # static initialisers
+	[".CRT$XCZ", 0x1060C00C],  # C runtime: the other initialiser tables
+	[".data$a",  0x1060C018],
+	[".data$b",  0x1060C630],  # RTTI of type_info
+	[".bss$a",   0x1060C648],
+	[".bss$b",   0x10645A64],  # C runtime
+]
+
+[header]
+pe_offset = 0xd0
+reloc_vsize = 0xb50
+rich = [[0xe, 7299, 3], [0xa, 8447, 4], [0x4, 8168, 2], [0x1, 0, 120], [0xb, 8447, 3], [0x4, 8447, 8]]
+directories = { export = [0xa480, 0x1093], import = [0x9170, 0x64], iat = [0x8000, 0x1f0] }
+
+[[unit]]
+name = "UnMeTaL"
+source = "MeTaLDrv/Src/UnMeTaL.cpp"
+swapped = true
+ranges = [
+	[0x10601000, 0x10607590],
+	[0x10607A2A, 0x10607BF3],
+	[0x106081F0, 0x10608770],
+	[0x106087E0, 0x10609170],
+	[0x1060C004, 0x1060C00C],
+	[0x1060C018, 0x1060C630],
+	[0x1060C648, 0x10645A64],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x10607590, 0x10607A2A],
+	[0x10608000, 0x106081F0],
+	[0x10608770, 0x106087E0],
+	[0x10609170, 0x1060B513],
+	[0x1060C000, 0x1060C004],
+	[0x1060C00C, 0x1060C018],
+	[0x1060C630, 0x1060C648],
+	[0x10645A64, 0x10645A78],
+]

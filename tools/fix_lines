@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Put #line directives before each check()/verify() of a unit's source so
+the line numbers check() records match the original's.
+
+    tools/fix_lines Core UnCache
+    tools/fix_lines Window Window src/Window/Inc/Window.h   (a header the unit's code is in)
+
+Function by function (found by their // FUNCTION: annotations), the
+original's line numbers are read from the "push line; push file; push
+expression" before each appFailAssert naming this source file, in address
+order, and given to our checks in source order: each takes the next
+original check with the same expression (a check the compiler folded away
+leaves no code, but its source is still there). Earlier #line directives
+are dropped first.
+"""
+import re
+import struct
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stds9 import env, module, pe
+mod = module.load(sys.argv[1]); unit = next(u for u in mod.units if u.name == sys.argv[2])
+img = pe.load(mod.binary_path()); B = mod.base
+src_path = sys.argv[3] if len(sys.argv) > 3 else str(unit.path)
+fname = Path(src_path).name
+text = open(src_path).read()
+lines = [l for l in text.split('\n') if not l.startswith('#line ')]
+# function annotations
+funcs = []
+for i, l in enumerate(lines):
+    m = re.match(r'\s*// FUNCTION: \w+ 0x([0-9A-Fa-f]+)', l)
+    if m: funcs.append((i, int(m.group(1), 16)))
+_strings = {}
+def cstr(a):
+    """The string at address a, if it is in an initialised data section."""
+    if a not in _strings:
+        sec = img.section_of(a - B)
+        if sec is None or sec.characteristics & 0x20000000:  # code
+            _strings[a] = None
+        else:
+            raw = img.read(a - B, 300)
+            _strings[a] = raw.split(b"\0", 1)[0].decode("latin-1")
+    return _strings[a]
+def orig_lines(addr):
+    """(line, expression) of each check naming this file, in address order."""
+    nxt = min([a for _, a in funcs if a > addr] + [addr + 0x4000])
+    d = img.read(addr - B, nxt - addr)
+    out = []
+    for k in range(len(d) - 15):
+        if d[k] == 0x68 and d[k+5] == 0x68 and d[k+10] == 0x68:
+            line = struct.unpack_from('<I', d, k+1)[0]
+            f = struct.unpack_from('<I', d, k+6)[0]
+            e = struct.unpack_from('<I', d, k+11)[0]
+        elif d[k] == 0x6A and d[k+2] == 0x68 and d[k+7] == 0x68:
+            line = d[k+1]
+            f = struct.unpack_from('<I', d, k+3)[0]
+            e = struct.unpack_from('<I', d, k+8)[0]
+        else:
+            continue
+        if line > 100000:
+            continue
+        s = cstr(f)
+        if s is not None and s.endswith('\\' + fname):
+            out.append((line, cstr(e) or ''))
+    return out
+
+
+def expr_of(line):
+    """The expression of a check(...)/verify(...) on a source line."""
+    m = re.search(r'\b(?:check|verify)\s*\(', line)
+    i, depth = m.end(), 1
+    j = i
+    while j < len(line) and depth:
+        depth += {'(': 1, ')': -1}.get(line[j], 0)
+        j += 1
+    return line[i:j - 1]
+
+
+def norm(s):
+    return re.sub(r'\s+', '', s)
+
+
+inserts = {}
+for idx, (start, addr) in enumerate(funcs):
+    end = funcs[idx+1][0] if idx+1 < len(funcs) else len(lines)
+    checks = [i for i in range(start, end) if re.search(r'^\s*(check|verify)\s*\(', lines[i])]
+    want = orig_lines(addr)
+    if not want:
+        continue
+    k = 0
+    for i in checks:
+        e = norm(expr_of(lines[i]))
+        while k < len(want) and norm(want[k][1]) != e:
+            k += 1
+        if k == len(want):
+            print(f'{addr:#x}: no original check "{e}" (from line {i+1}) in order; stopped', file=sys.stderr)
+            break
+        inserts[i] = want[k][0]
+        k += 1
+out = []
+for i, l in enumerate(lines):
+    if i in inserts: out.append(f'#line {inserts[i]}')
+    out.append(l)
+open(src_path, 'w').write('\n'.join(out))
+print(f'{len(inserts)} #line directives')

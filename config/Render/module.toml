@@ -1,0 +1,451 @@
+# Render.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Split into its source files, in link order. Render was compiled without
+# /Gy: each file is one padded run of code, then its COMDATs (inline and
+# template functions). Only Render.cpp has them first, as the file that
+# creates the precompiled header. The boundaries come from the linker's
+# padding, the static initialiser table (one padded run per file), the order
+# of guard names in .rdata, the exception funclets and tables, and the source
+# paths in the assertions. Project, Deproject, DrawCircle and DrawBox are
+# UnSoftLn.cpp's, as in Epic's tree; AMD3DClipBspSurf, a run of its own after
+# UnRender.cpp's code, is an inline member of that file.
+# The import thunks for Core and Engine and the C3D library's objects follow,
+# unpadded and without jump-table entries. The library's members sit in the
+# order the link pulled them in; their functions are Engine.dll's and
+# Miles.dll's, which names them and shows where each object begins. C3DFlic
+# is linked only into Engine.dll.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place; the C runtime stubs and the export directory
+# are the "crt" unit.
+
+[module]
+name = "Render"
+binary = "system/Render.dll"
+base = 0x10b00000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x10B6BABA
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# Epic's Render.dsp, 8-bit.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/Ox", "/Ot", "/Oa", "/Og", "/Oi", "/Ob2",
+          "/DRENDER_API=__declspec(dllexport)", "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+# Engine's headers come by a relative path (an UnLevel.h assertion records it).
+includes = ["Core/Inc", "../../Engine/Inc", "../Inc", "C3D/src"]
+# Render.cpp creates the project's precompiled header (it alone holds the
+# inline members of every exported class); the other files read it.
+pch = { header = "Render.h", source = "Render/Src/Render.cpp" }
+# tools/check_headers: everything that declares exported names.
+headers = ["Render.h"]
+groups = [
+	[".text$a",  0x10B01000],  # incremental jump table
+	[".text$b",  0x10B01720],  # the source files' code, import thunks, the C3D library
+	[".text$c",  0x10B6B760],  # C runtime stubs
+	[".text$p",  0x10B6BC70],  # the linker's padding after the code, shared out as each unit's room to grow
+	[".text$x",  0x10B7B770],  # exception-handling funclets
+	[".text$y",  0x10B7E640],  # more padding: the C3D library's room to grow
+	[".rdata$a", 0x10B81000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x10B82378],  # C runtime
+	[".rdata$x", 0x10B82718],  # exception-handling tables
+	[".rdata$y", 0x10B87E50],  # padding: room for exception tables
+	[".rdata$z", 0x10B88CC0],  # export directory
+	[".CRT$XCA", 0x10B8B000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x10B8B104],  # static initialisers
+	[".CRT$XCZ", 0x10B8B1AC],  # C runtime: the other initialiser tables
+	[".data$a",  0x10B8B5D0],
+	[".data$b",  0x10B8DBB0],  # RTTI of type_info
+	[".bss",     0x10B8DBC8],
+	[".idata",   0x10BB8000],
+]
+
+[header]
+pe_offset = 0xd0
+reloc_vsize = 0x6b41
+rich = [[0xe, 7299, 4], [0xa, 8447, 4], [0x1, 0, 221], [0xb, 8447, 29], [0x4, 8447, 8]]
+directories = { export = [0x88cc0, 0x1df4], import = [0xb8000, 0x50], iat = [0xb84f4, 0x4a4] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10B01000, 0x10B01720],
+]
+
+[[unit]]
+name = "Render"
+source = "Render/Src/Render.cpp"
+swapped = true
+ranges = [
+	[0x10B01720, 0x10B02B60],
+	[0x10B6BC70, 0x10B6C0D0],
+	[0x10B7B770, 0x10B7B850],
+	[0x10B81000, 0x10B81110],
+	[0x10B82718, 0x10B82830],
+	[0x10B8B5D0, 0x10B8B5DC],
+	[0x10B8DBC8, 0x10B8DFC0],
+]
+
+[[unit]]
+name = "UnLight"
+source = "Render/Src/UnLight.cpp"
+swapped = true
+ranges = [
+	[0x10B02B60, 0x10B0D0B0],
+	[0x10B6C0D0, 0x10B6D660],
+	[0x10B7B850, 0x10B7B8D0],
+	[0x10B81110, 0x10B81830],
+	[0x10B82830, 0x10B82F18],
+	[0x10B8B104, 0x10B8B140],
+	[0x10B8B5DC, 0x10B8B798],
+	[0x10B8DFC0, 0x10BAA8D0],
+]
+
+[[unit]]
+name = "UnMeshRn"
+source = "Render/Src/UnMeshRn.cpp"
+pch = false
+swapped = true
+ranges = [
+	[0x10B0D0B0, 0x10B19C90],
+	[0x10B6D660, 0x10B6F090],
+	[0x10B7B8D0, 0x10B7B9C0],
+	[0x10B81830, 0x10B819E0],
+	[0x10B82F18, 0x10B83390],
+	[0x10B8B140, 0x10B8B168],
+	[0x10B8B798, 0x10B8BA24],
+	[0x10BAA8D0, 0x10BAB638],
+]
+
+[[unit]]
+name = "UnRandom"
+source = "Render/Src/UnRandom.cpp"
+swapped = true
+ranges = [
+	[0x10B19C90, 0x10B19F10],
+	[0x10B6F090, 0x10B6F2D0],
+	[0x10B7B9C0, 0x10B7B9D0],
+	[0x10B819E0, 0x10B81A48],
+	[0x10B83390, 0x10B83408],
+	[0x10B8B168, 0x10B8B16C],
+	[0x10B8BA24, 0x10B8BA38],
+	[0x10BAB638, 0x10BAC4B0],
+]
+
+[[unit]]
+name = "UnRender"
+source = "Render/Src/UnRender.cpp"
+swapped = true
+ranges = [
+	[0x10B19F10, 0x10B29CB0],
+	[0x10B6F2D0, 0x10B712E0],
+	[0x10B7B9D0, 0x10B7BB10],
+	[0x10B81A48, 0x10B81F10],
+	[0x10B83408, 0x10B84378],
+	[0x10B8B16C, 0x10B8B17C],
+	[0x10B8BA38, 0x10B8CB68],
+	[0x10BAC4B0, 0x10BB79BC],
+]
+
+[[unit]]
+name = "UnSoftLn"
+source = "Render/Src/UnSoftLn.cpp"
+swapped = true
+ranges = [
+	[0x10B29CB0, 0x10B2AC90],
+	[0x10B712E0, 0x10B716C0],
+	[0x10B7BB10, 0x10B7BB30],
+	[0x10B81F10, 0x10B81F80],
+	[0x10B84378, 0x10B84460],
+	[0x10B8CB68, 0x10B8CB7C],
+]
+
+[[unit]]
+name = "UnSpan"
+source = "Render/Src/UnSpan.cpp"
+swapped = true
+ranges = [
+	[0x10B2AC90, 0x10B2C400],
+	[0x10B716C0, 0x10B71B80],
+	[0x10B7BB30, 0x10B7BBC0],
+	[0x10B81F80, 0x10B8211C],
+	[0x10B84460, 0x10B84950],
+	[0x10B8CB7C, 0x10B8CD88],
+]
+
+[[unit]]
+name = "UnSprite"
+source = "Render/Src/UnSprite.cpp"
+swapped = true
+ranges = [
+	[0x10B2C400, 0x10B30540],
+	[0x10B71B80, 0x10B72530],
+	[0x10B7BBC0, 0x10B7BC00],
+	[0x10B8211C, 0x10B8222C],
+	[0x10B84950, 0x10B84BB0],
+	[0x10B8CD88, 0x10B8CE74],
+	[0x10BB79BC, 0x10BB79C0],
+]
+
+[[unit]]
+name = "UnTest"
+source = "Render/Src/UnTest.cpp"
+swapped = true
+ranges = [
+	[0x10B30540, 0x10B30838],
+	[0x10B72530, 0x10B72780],
+	[0x10B7BC00, 0x10B7BC50],
+	[0x10B8222C, 0x10B82238],
+	[0x10B84BB0, 0x10B84C20],
+	[0x10B8B17C, 0x10B8B180],
+	[0x10B8CE74, 0x10B8CE78],
+	[0x10BB79C0, 0x10BB7A08],
+]
+
+[[unit]]
+name = "Thunks"
+ranges = [
+	[0x10B30838, 0x10B30B30],
+]
+
+[[unit]]
+name = "C3DTrMatrix"
+source = "C3D/src/C3DTrMatrix.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B30B30, 0x10B34520],
+	[0x10B72780, 0x10B73060],
+	[0x10B7BC50, 0x10B7BC90],
+	[0x10B82238, 0x10B82290],
+	[0x10B84C20, 0x10B84C78],
+	[0x10B8B180, 0x10B8B184],
+	[0x10B8CE78, 0x10B8CED4],
+	[0x10BB7A08, 0x10BB7A3C],
+]
+
+[[unit]]
+name = "C3DMesh"
+source = "C3D/src/C3DMesh.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B34520, 0x10B46C90],
+	[0x10B73060, 0x10B75570],
+	[0x10B7BC90, 0x10B7D510],
+	[0x10B82290, 0x10B822FC],
+	[0x10B84C78, 0x10B869C0],
+	[0x10B8CED4, 0x10B8D4BC],
+	[0x10BB7A3C, 0x10BB7A40],
+	[0x10B88350, 0x10B88850],
+]
+
+[[unit]]
+name = "C3DVect3"
+source = "C3D/src/C3DVect3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B46C90, 0x10B470B0],
+	[0x10B75570, 0x10B757E0],
+	[0x10B822FC, 0x10B82304],
+]
+
+[[unit]]
+name = "C3DQuat"
+source = "C3D/src/C3DQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B470B0, 0x10B48E40],
+	[0x10B757E0, 0x10B75D60],
+	[0x10B82304, 0x10B82338],
+	[0x10B8B184, 0x10B8B188],
+	[0x10B8D4BC, 0x10B8D4C8],
+	[0x10BB7A40, 0x10BB7A50],
+]
+
+[[unit]]
+name = "C3DCompQuat"
+source = "C3D/src/C3DCompQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B48E40, 0x10B4AA20],
+	[0x10B75D60, 0x10B762A0],
+	[0x10B82338, 0x10B82368],
+	[0x10B8B188, 0x10B8B1A8],
+	[0x10B8D4C8, 0x10B8D510],
+	[0x10BB7A50, 0x10BB7AD0],
+]
+
+[[unit]]
+name = "C3DString"
+source = "C3D/src/C3DString.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B4AA20, 0x10B4C130],
+	[0x10B762A0, 0x10B76750],
+	[0x10B7D510, 0x10B7D6C0],
+	[0x10B869C0, 0x10B86BC0],
+	[0x10B8D510, 0x10B8D528],
+	[0x10BB7AD0, 0x10BB7AD8],
+]
+
+[[unit]]
+name = "C3DBone"
+source = "C3D/src/C3DBone.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B4C130, 0x10B55880],
+	[0x10B76750, 0x10B77B40],
+	[0x10B7D6C0, 0x10B7DA80],
+	[0x10B82368, 0x10B82370],
+	[0x10B86BC0, 0x10B87000],
+	[0x10B8D528, 0x10B8D718],
+	[0x10B87E50, 0x10B88070],
+]
+
+[[unit]]
+name = "C3DAnim"
+source = "C3D/src/C3DAnim.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B55880, 0x10B5B070],
+	[0x10B77B40, 0x10B787B0],
+	[0x10B7DA80, 0x10B7DDE0],
+	[0x10B87000, 0x10B87430],
+	[0x10B8D718, 0x10B8D8DC],
+	[0x10B88070, 0x10B88350],
+	[0x10B7E640, 0x10B7FD40],
+]
+
+[[unit]]
+name = "C3DError"
+source = "C3D/src/C3DError.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B5B070, 0x10B5B1B0],
+	[0x10B787B0, 0x10B789D0],
+	[0x10B7DDE0, 0x10B7DE00],
+	[0x10B87430, 0x10B87458],
+	[0x10B8D8DC, 0x10B8D8F4],
+]
+
+[[unit]]
+name = "C3DFile"
+source = "C3D/src/C3DFile.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B5B1B0, 0x10B5B860],
+	[0x10B789D0, 0x10B78C90],
+	[0x10B7DE00, 0x10B7DEE0],
+	[0x10B87458, 0x10B87570],
+	[0x10B8D8F4, 0x10B8D998],
+]
+
+[[unit]]
+name = "C3DGlobals"
+source = "C3D/src/C3DGlobals.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B5B860, 0x10B5B8F0],
+	[0x10B78C90, 0x10B78EA0],
+	[0x10B8B1A8, 0x10B8B1AC],
+	[0x10B8D998, 0x10B8D9B4],
+	[0x10BB7AD8, 0x10BB7AE0],
+]
+
+[[unit]]
+name = "C3DMan"
+source = "C3D/src/C3DMan.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B5B8F0, 0x10B5D520],
+	[0x10B78EA0, 0x10B793F0],
+	[0x10B7DEE0, 0x10B7E1F0],
+	[0x10B87570, 0x10B878F0],
+	[0x10B8D9B4, 0x10B8D9D8],
+	[0x10B88850, 0x10B88B30],
+	[0x10B7FD40, 0x10B800D8],
+]
+
+[[unit]]
+name = "C3DMeshState"
+source = "C3D/src/C3DMeshState.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B5D520, 0x10B6A190],
+	[0x10B793F0, 0x10B7AE30],
+	[0x10B7E1F0, 0x10B7E5B0],
+	[0x10B82370, 0x10B82378],
+	[0x10B878F0, 0x10B87D90],
+	[0x10B8D9D8, 0x10B8DB38],
+	[0x10B88B30, 0x10B88CC0],
+]
+
+[[unit]]
+name = "C3DBox3"
+source = "C3D/src/C3DBox3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B6A190, 0x10B6AD30],
+	[0x10B7AE30, 0x10B7B190],
+	[0x10B7E5B0, 0x10B7E5E0],
+	[0x10B87D90, 0x10B87DC8],
+	[0x10B8DB38, 0x10B8DB50],
+]
+
+[[unit]]
+name = "C3DCylinder"
+source = "C3D/src/C3DCylinder.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B6AD30, 0x10B6B4A0],
+	[0x10B7B190, 0x10B7B470],
+	[0x10B7E5E0, 0x10B7E640],
+	[0x10B87DC8, 0x10B87E48],
+	[0x10B8DB50, 0x10B8DBB0],
+]
+
+[[unit]]
+name = "C3DVect2"
+source = "C3D/src/C3DVect2.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10B6B4A0, 0x10B6B760],
+	[0x10B7B470, 0x10B7B770],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x10B6B760, 0x10B6BC70],
+	[0x10B82378, 0x10B82718],
+	[0x10B88CC0, 0x10B8AAB4],
+	[0x10B8B000, 0x10B8B104],
+	[0x10B8B1AC, 0x10B8B5D0],
+	[0x10B8DBB0, 0x10B8DBC8],
+	[0x10BB7AE0, 0x10BB7B38],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10BB8000, 0x10BBA8D8],
+]

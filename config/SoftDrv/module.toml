@@ -1,0 +1,172 @@
+# SoftDrv.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Six source files, in link order: DrawPoly, DrawSurf, DrawTile, Hit, Line2D
+# and SoftDrv. Each function sits in a padded slot of its own (/Gy). DrawPoly,
+# the first, holds the exported class's inline members. The boundaries come
+# from the order of guard names in .rdata, the static initialiser table (one
+# run per file), the exception funclets and tables, the source paths in the
+# assertions and the data each function touches. The jump table and the C
+# runtime (with the import thunks and the export directory) are units of
+# their own.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place.
+
+[module]
+name = "SoftDrv"
+binary = "system/SoftDrv.dll"
+base = 0x10d00000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x10D4DC4C
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# Epic's SoftDrv.dsp, 8-bit.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/Ox", "/Ot", "/Oa", "/Og", "/Oi", "/Ob2", "/O2x",
+          "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc", "Engine/Inc", "../Inc", "C3D/src"]
+# DrawPoly.cpp, the first file, creates the precompiled header (it alone
+# holds the exported class's inline members); the other files read it.
+pch = { header = "SoftDrvPrivate.h", source = "SoftDrv/Src/DrawPoly.cpp" }
+# tools/check_headers: everything that declares exported names.
+headers = ["SoftDrvPrivate.h"]
+groups = [
+	[".text$a",  0x10D01000],  # incremental jump table
+	[".text$b",  0x10D013A0],  # the source files' code
+	[".text$c",  0x10D4D6FC],  # import thunks, C runtime stubs
+	[".text$p",  0x10D4DD14],  # the linker's padding after the code, shared out as each unit's room to grow
+	[".text$x",  0x10D4EF70],  # exception-handling funclets
+	[".rdata$a", 0x10D51000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x10D51928],  # C runtime, RTTI of type_info
+	[".rdata$x", 0x10D51BE8],  # exception-handling tables
+	[".rdata$z", 0x10D52E50],  # export directory
+	[".CRT$XCA", 0x10D56000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x10D56104],  # static initialisers
+	[".CRT$XCZ", 0x10D56130],  # C runtime: the other initialiser tables
+	[".data$a",  0x10D56540],
+	[".data$b",  0x10D56DE0],  # RTTI of type_info
+	[".bss$a",   0x10D56DF8],
+	[".bss$b",   0x10DB0CDC],  # C runtime
+	[".idata",   0x10DB1000],
+]
+
+[header]
+pe_offset = 0xc8
+reloc_vsize = 0x77f2
+rich = [[0xe, 7299, 4], [0xa, 8447, 4], [0x1, 0, 138], [0xb, 8447, 8], [0x4, 8447, 8]]
+directories = { export = [0x52e50, 0x2226], import = [0xb1000, 0x50], iat = [0xb1368, 0x318] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10D01000, 0x10D013A0],
+]
+
+[[unit]]
+name = "DrawPoly"
+source = "SoftDrv/Src/DrawPoly.cpp"
+swapped = true
+ranges = [
+	[0x10D013A0, 0x10D0C000],
+	[0x10D4DD14, 0x10D4E100],
+	[0x10D4EF70, 0x10D4F130],
+	[0x10D51000, 0x10D511F8],
+	[0x10D51BE8, 0x10D51EE0],
+	[0x10D56104, 0x10D56110],
+	[0x10D56540, 0x10D56648],
+	[0x10D56DF8, 0x10D6F058],
+]
+
+[[unit]]
+name = "DrawSurf"
+source = "SoftDrv/Src/DrawSurf.cpp"
+swapped = true
+ranges = [
+	[0x10D0C000, 0x10D40F10],
+	[0x10D4E100, 0x10D4E900],
+	[0x10D4F130, 0x10D4F140],
+	[0x10D511F8, 0x10D512C4],
+	[0x10D51EE0, 0x10D51F58],
+	[0x10D56110, 0x10D56120],
+	[0x10D56648, 0x10D56BF8],
+	[0x10D6F058, 0x10DAAAC8],
+]
+
+[[unit]]
+name = "DrawTile"
+source = "SoftDrv/Src/DrawTile.cpp"
+swapped = true
+ranges = [
+	[0x10D40F10, 0x10D472B0],
+	[0x10D4E900, 0x10D4EC00],
+	[0x10D4F140, 0x10D4F160],
+	[0x10D512C4, 0x10D51324],
+	[0x10D51F58, 0x10D52048],
+	[0x10D56120, 0x10D56124],
+	[0x10DAAAC8, 0x10DAFC08],
+]
+
+[[unit]]
+name = "Hit"
+source = "SoftDrv/Src/Hit.cpp"
+swapped = true
+ranges = [
+	[0x10D472B0, 0x10D47820],
+	[0x10D4EC00, 0x10D4ED00],
+	[0x10D4F160, 0x10D4F180],
+	[0x10D51324, 0x10D51370],
+	[0x10D52048, 0x10D52138],
+	[0x10D56BF8, 0x10D56C98],
+	[0x10DAFC08, 0x10DAFD40],
+]
+
+[[unit]]
+name = "Line2D"
+source = "SoftDrv/Src/Line2D.cpp"
+swapped = true
+ranges = [
+	[0x10D47820, 0x10D4C670],
+	[0x10D4ED00, 0x10D4EE80],
+	[0x10D4F180, 0x10D4F1A0],
+	[0x10D51370, 0x10D51628],
+	[0x10D52138, 0x10D528F0],
+	[0x10D56C98, 0x10D56CD4],
+]
+
+[[unit]]
+name = "SoftDrv"
+source = "SoftDrv/Src/SoftDrv.cpp"
+swapped = true
+ranges = [
+	[0x10D4C670, 0x10D4D6FC],
+	[0x10D4EE80, 0x10D4EF70],
+	[0x10D4F1A0, 0x10D50225],
+	[0x10D51628, 0x10D51928],
+	[0x10D528F0, 0x10D52E50],
+	[0x10D56124, 0x10D56130],
+	[0x10D56CD4, 0x10D56DE0],
+	[0x10DAFD40, 0x10DB0CDC],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x10D4D6FC, 0x10D4DD14],
+	[0x10D51928, 0x10D51BE8],
+	[0x10D52E50, 0x10D55076],
+	[0x10D56000, 0x10D56104],
+	[0x10D56130, 0x10D56540],
+	[0x10D56DE0, 0x10D56DF8],
+	[0x10DB0CDC, 0x10DB0D0C],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10DB1000, 0x10DB2D4B],
+]

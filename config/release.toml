@@ -1,0 +1,37 @@
+# How the release build (`ninja release`, configure.py) links each module
+# beyond what its module.toml says. The release build compiles everything
+# from src/ and links it the ordinary way; these are the exceptions.
+# (Kept out of config/<Module>/: everything there is part of the delinked
+# objects' cache key.)
+#
+#   original     units linked as delinked originals: third-party code we have
+#                no source for. Every other unit without source is the
+#                linker's or the C runtime's, which an ordinary link brings in.
+#   libs         libraries searched before the module's `libs`; "cache:" ones
+#                are in the local cache (tools/setup_directx), never committed.
+#   dll_imports  third-party DLLs the toolchain has no import library for;
+#                tools/stub_implib makes one from the original's import table.
+
+[Engine]
+# The texture compressor (S3TC).
+original = ["S3TC"]
+
+[D3DDrv]
+# The DirectX 7 interface IDs: VC6's dxguid.lib predates them.
+libs = ["cache:directx7/Lib/dxguid.lib"]
+
+[DS9]
+# IID_IDirectDraw7, as for D3DDrv.
+libs = ["cache:directx7/Lib/dxguid.lib"]
+
+[Miles]
+# The Miles Sound System.
+dll_imports = ["mss32.dll"]
+
+[GlideDrv]
+# 3dfx Glide 2.
+dll_imports = ["glide2x.dll"]
+
+[MeTaLDrv]
+# S3's MeTaL interface.
+dll_imports = ["metal.dll"]

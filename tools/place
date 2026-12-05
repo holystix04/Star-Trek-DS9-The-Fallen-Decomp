@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Lay out a compiled object at the original's addresses, for a frozen
+layout (tools/stds9/place.py says how).
+
+    tools/place DS9 Launch build/DS9/src/Launch.obj build/DS9/src/Launch.placed.obj
+
+Reads the delinked objects in build/<Module>/orig/ (run ninja first). Fails,
+listing what it could not place, unless everything fits.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import coff, env, module, place  # noqa: E402
+
+
+def main() -> None:
+    if len(sys.argv) != 5:
+        sys.exit(__doc__)
+    mod = module.load(sys.argv[1])
+    unit = next(u for u in mod.units if u.name == sys.argv[2])
+    ours = coff.load(Path(sys.argv[3]))
+    orig_dir = env.REPO / "build" / mod.name / "orig"
+    orig = coff.load(orig_dir / unit.obj_name)
+    others = [(u, coff.load(orig_dir / u.obj_name)) for u in mod.linked if u.name != unit.name]
+    out, problems = place.build(mod, unit, ours, orig, others)
+    for g, (s, e) in sorted((sec.name, (0, len(sec.data))) for sec in out.sections if sec.name.endswith("$zz")):
+        print(f"place: {unit.name}: {e:#x} bytes go into {g}, at the end of the section", file=sys.stderr)
+    for p in problems:
+        print(f"place: {p}", file=sys.stderr)
+    if problems:
+        sys.exit(f"place: {len(problems)} problem(s) laying out {unit.name}")
+    coff.save(out, Path(sys.argv[4]))
+
+
+if __name__ == "__main__":
+    main()

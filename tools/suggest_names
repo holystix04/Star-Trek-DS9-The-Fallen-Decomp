@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Suggest config/<Module>/symbols.txt lines for a unit's unnamed functions.
+
+    tools/suggest_names Core UExporter
+
+The delinked original names only exported functions and those in
+symbols.txt; the rest (inline and template functions an object emitted,
+static functions) are FUN_<address>, so they cannot be paired with ours
+when scored. This lays our compiled object out as tools/place would and
+prints "0x<address> <our name>" for every function of ours that lands
+where the original has an unnamed one. Check each before adding it.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import coff, env, module, place  # noqa: E402
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    mod = module.load(sys.argv[1])
+    unit = next(u for u in mod.units if u.name == sys.argv[2])
+    build = env.REPO / "build" / mod.name
+    ours = coff.load(build / "src" / unit.obj_name)
+    orig = coff.load(build / "orig" / unit.obj_name)
+    others = [(u, coff.load(build / "orig" / u.obj_name)) for u in mod.linked if u.name != unit.name]
+    elsewhere: dict[str, int] = {}
+    for u, o in others:
+        if u.kind == "object":
+            elsewhere.update(place.defined_at(mod, u, o))
+    res = place.place(mod, unit, ours, orig, elsewhere)
+
+    groups = {mod.group_at(s).name: s for s, _ in unit.ranges}
+    unnamed: dict[int, str] = {}
+    for s in orig.symbols:
+        if s.section > 0 and s.type == 0x20 and s.name.startswith("FUN_"):
+            unnamed[groups[orig.sections[s.section - 1].name] + s.value] = s.name
+    known = set(mod.symbols)
+    for sym in ours.symbols:
+        if sym.section <= 0 or sym.type != 0x20 or sym.name.startswith(("$", "_$E")):
+            continue
+        at = res.address(sym.section - 1, sym.value)
+        if at is not None and at in unnamed and at not in known:
+            print(f"0x{at:08X} {sym.name}")
+
+
+if __name__ == "__main__":
+    main()

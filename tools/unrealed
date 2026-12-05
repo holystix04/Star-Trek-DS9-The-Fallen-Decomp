@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""UnrealEd.exe: the VB5 front end.
+
+    tools/unrealed draft [--stub-loop]   write a decompiled draft of the sources to src/EdSrc
+    tools/unrealed build                 build src/EdSrc into build/UnrealEd/UnrealEd.exe
+    tools/unrealed compare [-v]          compare the build with the original
+    tools/unrealed place                 lay an existing VB build out in the original's slots
+    tools/unrealed diff OBJECT INDEX     one procedure's p-code, original and rebuilt
+
+The sources live in src/EdSrc, as the original's F:\\Unreal\\EdSrc. A build
+copies them to the VB5 prefix's F:\\Unreal\\EdSrc with the .frx files the
+forms need, which are regenerated from the original executable (they hold
+the game's pictures), and runs VB5 there.
+
+`draft` is the bootstrap: it decompiles the original and overwrites the
+sources. With --stub-loop it also builds them, replacing every procedure VB
+rejects with a stub until the project compiles.
+
+VB5 itself writes build/UnrealEd/UnrealEd.vb.exe. VB lays procedures out
+in the order its heap hands out memory as it compiles, so that layout cannot
+be rebuilt from source; build/UnrealEd/UnrealEd.exe is the same procedures
+and forms put into the original's slots (stds9.vbplace, the frozen
+layout), with the original read from the local game files.
+Procedure matches are measured on the VB build, bytes on the placed image.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env, vbbuild, vbcompare, vbplace, vbproject  # noqa: E402
+from stds9.vb5 import VBImage, disassemble  # noqa: E402
+from stds9.vbpool import Pool  # noqa: E402
+
+SRC = env.SRC / "EdSrc"
+STAGE = env.VB5_DRIVE / "Unreal" / "EdSrc"
+OUT = env.REPO / "build" / "UnrealEd" / "UnrealEd.exe"
+RAW = env.REPO / "build" / "UnrealEd" / "UnrealEd.vb.exe"
+ORIGINAL = "system/UnrealEd.exe"
+
+
+def original() -> VBImage:
+    return VBImage(env.original(ORIGINAL))
+
+
+def stage() -> None:
+    shutil.rmtree(STAGE, ignore_errors=True)
+    STAGE.mkdir(parents=True)
+    for f in SRC.iterdir():
+        if f.suffix.lower() in (".vbp", ".frm", ".bas", ".cls"):
+            shutil.copy2(f, STAGE / f.name)
+    vbproject.frx(original(), STAGE)
+
+
+def cmd_draft(a) -> int:
+    img = original()
+    SRC.mkdir(parents=True, exist_ok=True)
+    d = vbproject.Draft(img)
+    d.build()
+    if a.stub_loop:
+        stage_dir = STAGE
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        d.write(stage_dir)
+        vbproject.frx(img, stage_dir)
+        ok, msg = vbproject.compile_draft(d, stage_dir, log=lambda s: print(s, flush=True))
+        print(msg)
+        if not ok:
+            return 1
+    d.write(SRC)
+    print(f"wrote {SRC}")
+    return 0
+
+
+def cmd_build(a) -> int:
+    stage()
+    ok, msg = vbbuild.make(STAGE / "UnrealEd.vbp")
+    print(msg)
+    if not ok:
+        return 1
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(STAGE / "UnrealEd.exe", RAW)
+    print(f"wrote {RAW}")
+    return cmd_place(a)
+
+
+def cmd_place(a) -> int:
+    pl = vbplace.place(original(), VBImage(RAW))
+    OUT.write_bytes(bytes(pl.image))
+    print(f"wrote {OUT}: {pl.procs} procedures and {pl.forms} form designs placed")
+    for k in pl.kept:
+        print(f"  kept the original's {k}")
+    return 0
+
+
+def cmd_compare(a) -> int:
+    o, n = original(), VBImage(RAW)
+    res = vbcompare.compare_procs(o, n, by_value=True)
+    ok = [r for r in res if r.match]
+    print(f"procedures: {len(ok)} / {len(res)} match "
+          f"({sum(r.size for r in ok)} / {sum(r.size for r in res)} bytes of p-code)")
+    raw = vbcompare.compare_procs(o, n, by_value=False)
+    print(f"  with identical constant pool indices: {sum(r.match for r in raw)}")
+    a_, b_ = o.mem.file, OUT.read_bytes() if OUT.is_file() else n.mem.file
+    print(f"placed image: {len(b_)} / {len(a_)} bytes, {100 * vbcompare.byte_match(a_, b_):.3f}% identical")
+    if a.verbose:
+        for r in res:
+            if not r.match:
+                print(f"  {r.label}: {r.reason}")
+    return 0
+
+
+def lines(img, pool, p):
+    out = []
+    for i in disassemble(img.opcodes, p.code):
+        args = []
+        for f, x in zip(i.op.fmt, i.args):
+            if f in ("%s", "%c"):
+                args.append(str(vbcompare.pool_key(pool, p.obj, x)))
+            elif f == "%x":
+                args.append(f"{vbcompare.pool_key(pool, p.obj, x[0])}/{x[1]}")
+            elif f == "%v":
+                args.append(f"{x[0]}@{vbcompare.pool_key(pool, p.obj, x[1])}")
+            else:
+                args.append(str(x))
+        out.append(f"{i.name} {' '.join(args)} {i.payload.hex() if i.payload else ''}".strip())
+    return out
+
+
+def cmd_diff(a) -> int:
+    o, n = original(), VBImage(RAW)
+    p = next(x for x in next(y for y in o.objects if y.name == a.object).procs if x.index == a.index)
+    q = next(x for x in next(y for y in n.objects if y.name == a.object).procs if x.index == a.index)
+    print(f"{p.label}: frame {p.frame_size}/{q.frame_size}, arguments {p.arg_size}/{q.arg_size}")
+    for line in difflib.unified_diff(lines(o, Pool(o), p), lines(n, Pool(n), q), "original", "rebuilt", lineterm=""):
+        print(line)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("draft")
+    d.add_argument("--stub-loop", action="store_true")
+    sub.add_parser("build")
+    sub.add_parser("place")
+    c = sub.add_parser("compare")
+    c.add_argument("-v", "--verbose", action="store_true")
+    f = sub.add_parser("diff")
+    f.add_argument("object")
+    f.add_argument("index", type=int)
+    a = ap.parse_args()
+    return {"draft": cmd_draft, "build": cmd_build, "place": cmd_place, "compare": cmd_compare,
+            "diff": cmd_diff}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

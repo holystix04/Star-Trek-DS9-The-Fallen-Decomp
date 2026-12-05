@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Assemble the Visual Basic 5.0 SP3 toolchain that builds UnrealEd.exe.
+
+    tools/setup_vb5              fetch what is missing, assemble, set up, test
+    tools/setup_vb5 --iso-dir D  take the two discs from D instead of fetching
+    tools/setup_vb5 --verify     check the assembled tree only
+
+Everything is described in config/toolchain/vb5.toml. The steps:
+
+  1. The discs: Visual Studio 97 Professional Disc 1 (VB5) and the Visual
+     Studio 97 Service Pack 3 disc, each checked by SHA-256.
+  2. The tree: VB5's own files and SP3's over them in ~/.cache/stds9/vb5/vb,
+     the runtime, controls and system files in .../vb5/system.
+  3. The prefix ~/.cache/stds9/wine-vb5/, whose F: drive holds msdev\\vb as
+     the original build had it. The runtime and controls go into its 32-bit
+     system folder and are registered; Windows' OLEAUT32 and STDOLE2 replace
+     Wine's (Wine cannot resolve the SLTG type libraries of the VB4 controls
+     THREED32 and MSOUTL32); the VB4 controls' design-time licences are
+     merged into the 32-bit registry view, which is where they look.
+  4. The helpers: tlbdump and ocxbag (tools/vb5/), built with the VC6
+     toolchain, and the p-code opcode table.
+  5. A test: a one-form project with a VB4 control compiles.
+
+None of it is committed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env  # noqa: E402
+
+DOWNLOADS = env.CACHE / "downloads" / "vb5"
+
+
+def log(msg: str) -> None:
+    print(f"setup_vb5: {msg}", flush=True)
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def fetch_media(cfg: dict, iso_dir: Path | None) -> dict[str, Path]:
+    out = {}
+    for key, m in cfg["media"].items():
+        path = (iso_dir or DOWNLOADS) / m["file"]
+        if not path.is_file() and iso_dir is None:
+            DOWNLOADS.mkdir(parents=True, exist_ok=True)
+            log(f"downloading {m['file']}")
+            subprocess.run(["curl", "-fL", "-C", "-", "-o", str(path), m["url"]], check=True)
+        if not path.is_file():
+            sys.exit(f"error: {path} is missing")
+        if sha256(path) != m["sha256"]:
+            sys.exit(f"error: {path} does not match its SHA-256 in vb5.toml")
+        out[key] = path
+    return out
+
+
+def extract(cfg: dict, media: dict[str, Path]) -> None:
+    root = env.VB5_ROOT
+    for d in ("vb", "system"):
+        shutil.rmtree(root / d, ignore_errors=True)
+        (root / d).mkdir(parents=True)
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        for step in cfg["layout"]:
+            iso = media[step["media"]]
+            src = step["from"]
+            pattern = src + ("*" if src.endswith("/") else "")
+            out = Path(tmp) / step["media"]
+            subprocess.run(["7z", "x", "-y", f"-o{out}", str(iso), pattern],
+                           check=True, stdout=subprocess.DEVNULL)
+            base = out / src.rstrip("/")
+            files = [p for p in base.iterdir() if p.is_file()] if base.is_dir() else [base]
+            for p in files:
+                shutil.copy2(p, root / step["to"] / p.name)
+
+
+def check_tree(cfg: dict) -> bool:
+    ok = True
+    for rel, digest in cfg["check"].items():
+        p = env.VB5_ROOT / rel
+        if not p.is_file() or sha256(p) != digest:
+            log(f"{rel}: missing or wrong")
+            ok = False
+    return ok
+
+
+def wine(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run([env.require("wine"), *args], env=env.vb5_env(), check=check,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+
+
+def licences_reg(src: Path) -> str:
+    """VBCTRLS.REG is in the old REGEDIT format; write it as REGEDIT4. The
+    Licenses key's own value matters: the VB4 controls compare it before
+    they look up their keys."""
+    text = src.read_text(encoding="latin-1")
+    out = ["REGEDIT4", ""]
+    for key, value in re.findall(r"^(HKEY_CLASSES_ROOT\\Licenses(?:\\[0-9A-Fa-f-]+)?)\s*=\s*(.+?)\s*$",
+                                 text, re.M):
+        out += [f"[{key}]", '@="%s"' % value.replace("\\", "\\\\").replace('"', '\\"'), ""]
+    return "\r\n".join(out)
+
+
+CATID_CONTROL = "{40FC6ED4-2438-11CF-A3DB-080036F12502}"
+
+
+def categories_reg(cfg: dict) -> str:
+    """Claim CATID_Control for every class of the listed controls; their
+    classes are the coclasses of their type libraries (tlbdump)."""
+    out = ["REGEDIT4", ""]
+    files = ["C:\\windows\\syswow64\\" + n for n in cfg["prefix"]["categorize"]]
+    dump = wine(env.to_windows(env.VB5_ROOT / "bin" / "tlbdump.exe"), *files).stdout
+    for line in dump.splitlines():
+        f = line.split("\t")
+        if f[0] == "T" and f[2] == "5":     # TKIND_COCLASS
+            out += [f"[HKEY_CLASSES_ROOT\\CLSID\\{f[4]}\\Implemented Categories\\{CATID_CONTROL}]", ""]
+    return "\r\n".join(out)
+
+
+def install_fonts(cfg: dict) -> None:
+    fonts = env.VB5_PREFIX / "drive_c" / "windows" / "Fonts"
+    for key, f in cfg["fonts"].items():
+        path = DOWNLOADS / f"{key}.exe"
+        if not path.is_file():
+            DOWNLOADS.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["curl", "-fsL", "-o", str(path), f["url"]], check=True)
+        if sha256(path) != f["sha256"]:
+            sys.exit(f"error: {path} does not match its SHA-256 in vb5.toml")
+        with tempfile.TemporaryDirectory(dir=env.VB5_ROOT) as tmp:
+            subprocess.run(["7z", "x", "-y", f"-o{tmp}", str(path)], check=True, stdout=subprocess.DEVNULL)
+            for ttf in Path(tmp).iterdir():
+                if ttf.suffix.lower() == ".ttf":
+                    shutil.copy2(ttf, fonts / ttf.name)
+
+
+def make_prefix(cfg: dict) -> None:
+    prefix = env.VB5_PREFIX
+    e = env.vb5_env()
+    env.make_prefix(e)
+    drive = env.VB5_DRIVE
+    (drive / "msdev").mkdir(parents=True, exist_ok=True)
+    link = drive / "msdev" / "vb"
+    if not link.is_symlink():
+        link.symlink_to(env.VB5_ROOT / "vb")
+    dev = prefix / "dosdevices" / "f:"
+    if dev.is_symlink() or dev.exists():
+        dev.unlink()
+    dev.symlink_to(drive)
+
+    sysdir = env.vb5_system()
+    existing = {p.name.lower(): p for p in sysdir.iterdir()}
+    for name in cfg["prefix"]["system_files"]:
+        dest = existing.get(name.lower(), sysdir / name)
+        shutil.copy2(env.VB5_ROOT / "system" / name, dest)
+    regsvr = "C:\\windows\\syswow64\\regsvr32.exe"
+    for name in cfg["prefix"]["register"]:
+        r = wine(regsvr, "/s", "C:\\windows\\syswow64\\" + name, check=False)
+        if r.returncode:
+            sys.exit(f"error: registering {name} failed:\n{r.stdout}")
+    install_fonts(cfg)
+    reg = env.VB5_ROOT / "categories.reg"
+    reg.write_text(categories_reg(cfg), newline="")
+    wine("C:\\windows\\syswow64\\regedit.exe", "/S", env.to_windows(reg))
+    reg = env.VB5_ROOT / "licences.reg"
+    reg.write_text(licences_reg(env.VB5_ROOT / "system" / cfg["prefix"]["licences"]), newline="")
+    wine("C:\\windows\\syswow64\\regedit.exe", "/S", env.to_windows(reg))
+
+
+def build_helpers(cfg: dict) -> None:
+    out = env.VB5_ROOT / "bin"
+    out.mkdir(parents=True, exist_ok=True)
+    src = env.REPO / "tools" / "vb5"
+    for name, libs in (("tlbdump.c", ["ole32.lib", "oleaut32.lib", "user32.lib"]),
+                       ("ocxbag.cpp", ["ole32.lib", "oleaut32.lib", "uuid.lib", "user32.lib"]),
+                       ("namehash.c", ["oleaut32.lib"])):
+        env.start_wineserver()
+        r = env.run_vc6("cl.exe", ["/nologo", "/O1", "/W3", "/GX", f"/Fe{env.to_windows(out / Path(name).stem)}.exe",
+                                   f"/Fo{env.to_windows(out)}\\", env.to_windows(src / name), *libs],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        if r.returncode:
+            sys.exit(f"error: building {name} failed:\n{r.stdout}")
+    op = cfg["opcodes"]
+    dest = env.VB5_ROOT / "opcodes.csv"
+    crate = DOWNLOADS / "visualbasic.crate"
+    if not crate.is_file():
+        DOWNLOADS.mkdir(parents=True, exist_ok=True)
+        req = urllib.request.Request(op["url"], headers={"User-Agent": "stds9-setup"})
+        crate.write_bytes(urllib.request.urlopen(req).read())
+    if sha256(crate) != op["sha256"]:
+        sys.exit(f"error: {crate} does not match its SHA-256 in vb5.toml")
+    with tarfile.open(crate) as t:
+        dest.write_bytes(t.extractfile(op["member"]).read())
+
+
+TEST_FRM = """VERSION 5.00
+Object = "{0BA686C6-F7D3-101A-993E-0000C0EF6F5E}#1.0#0"; "THREED32.OCX"
+Begin VB.Form Form1
+   Caption         =   "Form1"
+   ClientHeight    =   3195
+   ClientLeft      =   60
+   ClientTop       =   345
+   ClientWidth     =   4680
+   Begin Threed.SSPanel Panel1
+      Height          =   495
+      Left            =   120
+      TabIndex        =   0
+      Top             =   120
+      Width           =   1215
+   End
+End
+Attribute VB_Name = "Form1"
+"""
+
+TEST_VBP = """Type=Exe
+Form=Form1.frm
+Object={0BA686C6-F7D3-101A-993E-0000C0EF6F5E}#1.0#0; THREED32.OCX
+Startup="Form1"
+ExeName32="test.exe"
+Name="Test"
+CompilationType=-1
+"""
+
+
+def smoke_test() -> None:
+    from stds9 import vbbuild
+    d = env.VB5_DRIVE / "setup-test"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    (d / "Form1.frm").write_text(TEST_FRM.replace("\n", "\r\n"), newline="")
+    (d / "test.vbp").write_text(TEST_VBP.replace("\n", "\r\n"), newline="")
+    ok, out = vbbuild.make(d / "test.vbp")
+    if not ok or not (d / "test.exe").is_file():
+        sys.exit(f"error: the test project did not build:\n{out}")
+    shutil.rmtree(d)
+    log("VB5 builds a project with a VB4 control")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--iso-dir", type=Path, help="take the discs from here instead of fetching them")
+    ap.add_argument("--verify", action="store_true", help="check the assembled tree only")
+    a = ap.parse_args()
+    cfg = env.vb5_config()
+    if a.verify:
+        sys.exit(0 if check_tree(cfg) else 1)
+    for cmd in ("7z", "curl", "wine", "xvfb-run"):
+        env.require(cmd)
+    if not check_tree(cfg):
+        extract(cfg, fetch_media(cfg, a.iso_dir))
+        if not check_tree(cfg):
+            sys.exit("error: the assembled tree does not match vb5.toml")
+    log("tree ok")
+    build_helpers(cfg)
+    log("helpers ok")
+    make_prefix(cfg)
+    log("prefix ok")
+    smoke_test()
+
+
+if __name__ == "__main__":
+    main()

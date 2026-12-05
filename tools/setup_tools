@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Install the pinned native helper tools into ~/.cache/stds9/bin/.
+
+    tools/setup_tools           install what is missing, then verify
+    tools/setup_tools --verify  verify what is on disk only
+
+From config/toolchain/tools.toml:
+  objdiff-cli  per-function scoring: a release binary, checked by SHA-256;
+  jwasm        the assembler for Fire's routines: built with gcc and make
+               from a pinned commit (the source is checked by git);
+  emulator     Unicorn, Capstone and NumPy for tools/equiv: pinned releases
+           from PyPI in a Python environment of their own, ~/.cache/stds9/venv.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import subprocess
+import sys
+import tomllib
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env  # noqa: E402
+
+
+def log(msg: str) -> None:
+    print(f"setup_tools: {msg}", flush=True)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def objdiff(cfg: dict, verify: bool) -> bool:
+    dest = env.BIN / cfg["binary"]
+    if not verify and (not dest.is_file() or sha256(dest) != cfg["sha256"]):
+        log(f"downloading objdiff-cli {cfg['version']}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".part")
+        with urllib.request.urlopen(cfg["url"]) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        tmp.chmod(0o755)
+        tmp.replace(dest)
+    if not dest.is_file():
+        log(f"{dest} is missing")
+        return False
+    if sha256(dest) != cfg["sha256"]:
+        log(f"{dest}: SHA-256 is not the pinned {cfg['sha256']}")
+        return False
+    return True
+
+
+def jwasm(cfg: dict, verify: bool) -> bool:
+    src = env.CACHE / "src" / "jwasm"
+    dest = env.BIN / cfg["binary"]
+    stamp = dest.with_suffix(".commit")
+    built = dest.is_file() and stamp.is_file() and stamp.read_text().strip() == cfg["commit"]
+    if not verify and not built:
+        log(f"building JWasm {cfg['version']} at {cfg['commit'][:12]}")
+        env.git_checkout(cfg["repo"], cfg["commit"], src)
+        env.require("make")
+        env.require("gcc")
+        subprocess.run(["make", "-s", "-f", cfg["makefile"], "-j8"], cwd=src, check=True,
+                       stdout=subprocess.DEVNULL)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / cfg["output"], dest)
+        stamp.write_text(cfg["commit"] + "\n")
+        built = True
+    if not built:
+        log(f"{dest} is missing or not built from {cfg['commit'][:12]}")
+        return False
+    return True
+
+
+def emulator(cfg: dict, verify: bool) -> bool:
+    python = env.CACHE / "venv" / "bin" / "python"
+    pins = [f"{k}=={v}" for k, v in cfg["packages"].items()]
+
+    def installed() -> bool:
+        if not python.is_file():
+            return False
+        code = "import importlib.metadata as m, sys; sys.exit(any(m.version(p) != v for p, v in (a.split('==') for a in sys.argv[1:])))"
+        return subprocess.run([python, "-c", code, *pins], capture_output=True).returncode == 0
+
+    if not verify and not installed():
+        log(f"installing {', '.join(pins)}")
+        subprocess.run([sys.executable, "-m", "venv", python.parent.parent], check=True)
+        subprocess.run([python, "-m", "pip", "install", "-q", "--only-binary", ":all:", *pins], check=True)
+    if not installed():
+        log(f"{python.parent.parent} does not have {', '.join(pins)}")
+        return False
+    return True
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--verify", action="store_true", help="verify what is on disk only")
+    args = ap.parse_args()
+    with open(env.CONFIG / "toolchain" / "tools.toml", "rb") as f:
+        cfg = tomllib.load(f)
+    ok = objdiff(cfg["objdiff"], args.verify)
+    ok = jwasm(cfg["jwasm"], args.verify) and ok
+    ok = emulator(cfg["emulator"], args.verify) and ok
+    log("ok" if ok else "FAILED")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

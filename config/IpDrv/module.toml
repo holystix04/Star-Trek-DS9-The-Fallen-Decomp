@@ -1,0 +1,201 @@
+# IpDrv.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Eight source files, in link order: InternetLink, IpDrv (which creates the
+# precompiled header, so it holds the exported classes' inline members),
+# TcpLink, TcpNetDriver, UdpLink, MasterServerCommandlet, UnSocket and
+# UpdateServerCommandlet. The binary names none of them (only IpDrvPrivate.h):
+# the names are those of the classes in them, and UnSocket's is a guess. The jump
+# table and the C runtime (with the import thunks and the export directory)
+# are units of their own.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place.
+
+[module]
+name = "IpDrv"
+binary = "system/IpDrv.dll"
+base = 0x10700000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x10715E97
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine"]
+libs = ["msvcrt.lib", "kernel32.lib", "wsock32.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2",
+          "/DIPDRV_API=__declspec(dllexport)", "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc", "Engine/Inc", "../Inc", "C3D/src"]
+pch = { header = "IpDrvPrivate.h", source = "IpDrv/Src/IpDrv.cpp" }
+# tools/check_headers: everything that declares exported names.
+headers = ["TcpNetDriver.cpp"]
+annotated_headers = ["IpDrv/Src/IpDrvPrivate.h"]
+groups = [
+	[".text$a",  0x10701000],  # incremental jump table
+	[".text$b",  0x107018C0],  # the source files' code
+	[".text$c",  0x107157DC],  # import thunks, C runtime stubs
+	[".text$p",  0x10715F60],  # the linker's padding after the code, shared out as each unit's room to grow
+	[".text$x",  0x10716FD0],  # exception-handling funclets
+	[".rdata$a", 0x1071A000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x1071ACD4],  # C runtime
+	[".rdata$x", 0x1071AF80],  # exception-handling tables
+	[".rdata$z", 0x1071EB50],  # export directory
+	[".CRT$XCA", 0x10722000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x10722104],  # static initialisers
+	[".CRT$XCZ", 0x107221E4],  # C runtime: the other initialiser tables
+	[".data$a",  0x107225F0],
+	[".data$b",  0x10723C40],  # RTTI of type_info
+	[".bss$a",   0x10723C58],
+	[".bss$b",   0x10726864],  # C runtime
+	[".idata",   0x10727000],
+]
+
+[header]
+pe_offset = 0xd8
+reloc_vsize = 0x2b64
+rich = [[0xe, 7299, 2], [0xa, 8447, 4], [0x1, 0, 231], [0x13, 8034, 5], [0xb, 8447, 10], [0x4, 8447, 7]]
+directories = { export = [0x1eb50, 0x2bb8], import = [0x27000, 0x78], iat = [0x275a0, 0x528] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10701000, 0x107018C0],
+]
+
+[[unit]]
+name = "InternetLink"
+source = "IpDrv/Src/InternetLink.cpp"
+swapped = true
+ranges = [
+	[0x107018C0, 0x10705400],
+	[0x10715F60, 0x107161E0],
+	[0x10716FD0, 0x10717460],
+	[0x1071A000, 0x1071A3AC],
+	[0x1071AF80, 0x1071B7C0],
+	[0x10722104, 0x10722110],
+	[0x107225F0, 0x10722858],
+	[0x10723C58, 0x1072440C],
+]
+
+[[unit]]
+name = "IpDrv"
+source = "IpDrv/Src/IpDrv.cpp"
+swapped = true
+ranges = [
+	[0x10705400, 0x10706E20],
+	[0x107161E0, 0x10716360],
+	[0x10717460, 0x10717610],
+	[0x1071B7C0, 0x1071B9D8],
+	[0x10722110, 0x1072219C],
+	[0x10722858, 0x107228CC],
+	[0x1072440C, 0x10724468],
+]
+
+[[unit]]
+name = "TcpLink"
+swapped = true
+source = "IpDrv/Src/TcpLink.cpp"
+ranges = [
+	[0x10706E20, 0x107095E0],
+	[0x10716360, 0x107165A0],
+	[0x10717610, 0x10717820],
+	[0x1071A3AC, 0x1071A5C4],
+	[0x1071B9D8, 0x1071C1C8],
+	[0x1072219C, 0x107221A8],
+	[0x107228CC, 0x10722C3C],
+	[0x10724468, 0x10724A68],
+]
+
+[[unit]]
+name = "TcpNetDriver"
+swapped = true
+source = "IpDrv/Src/TcpNetDriver.cpp"
+ranges = [
+	[0x107095E0, 0x1070CCE0],
+	[0x107165A0, 0x107168A0],
+	[0x10717820, 0x10717E00],
+	[0x1071A5C4, 0x1071A8B4],
+	[0x1071C1C8, 0x1071CB38],
+	[0x107221A8, 0x107221BC],
+	[0x10722C3C, 0x10722E58],
+	[0x10724A68, 0x10725668],
+]
+
+[[unit]]
+name = "UdpLink"
+source = "IpDrv/Src/UdpLink.cpp"
+swapped = true
+ranges = [
+	[0x1070CCE0, 0x1070E010],
+	[0x107168A0, 0x10716A20],
+	[0x10717E00, 0x10717F50],
+	[0x1071A8B4, 0x1071A990],
+	[0x1071CB38, 0x1071CF48],
+	[0x107221BC, 0x107221C8],
+	[0x10722E58, 0x10722EEC],
+	[0x10725668, 0x10725C68],
+]
+
+[[unit]]
+name = "MasterServerCommandlet"
+source = "IpDrv/Src/MasterServerCommandlet.cpp"
+swapped = true
+ranges = [
+	[0x1070E010, 0x10712C40],
+	[0x10716A20, 0x10716D20],
+	[0x10717F50, 0x107187A0],
+	[0x1071A990, 0x1071AB6C],
+	[0x1071CF48, 0x1071DBC0],
+	[0x107221C8, 0x107221D4],
+	[0x10722EEC, 0x10723504],
+	[0x10725C68, 0x10726264],
+]
+
+[[unit]]
+name = "UnSocket"
+source = "IpDrv/Src/UnSocket.cpp"
+swapped = true
+ranges = [
+	[0x10712C40, 0x10713760],
+	[0x10716D20, 0x10716D60],
+	[0x107187A0, 0x10718840],
+	[0x1071AB6C, 0x1071AB88],
+	[0x1071DBC0, 0x1071DD00],
+	[0x10723504, 0x10723980],
+	[0x10726264, 0x10726268],
+]
+
+[[unit]]
+name = "UpdateServerCommandlet"
+source = "IpDrv/Src/UpdateServerCommandlet.cpp"
+swapped = true
+ranges = [
+	[0x10713760, 0x107157DC],
+	[0x10716D60, 0x10716FD0],
+	[0x10718840, 0x10719DC8],
+	[0x1071AB88, 0x1071ACD4],
+	[0x1071DD00, 0x1071EB50],
+	[0x107221D4, 0x107221E4],
+	[0x10723980, 0x10723C40],
+	[0x10726268, 0x10726864],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x107157DC, 0x10715F60],
+	[0x1071ACD4, 0x1071AF80],
+	[0x1071EB50, 0x10721708],
+	[0x10722000, 0x10722104],
+	[0x107221E4, 0x107225F0],
+	[0x10723C40, 0x10723C58],
+	[0x10726864, 0x107268A0],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10727000, 0x10729951],
+]

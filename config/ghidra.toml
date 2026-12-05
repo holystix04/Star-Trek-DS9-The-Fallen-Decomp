@@ -1,0 +1,14 @@
+# Headless Ghidra. Ghidra itself is installed by the user;
+# set GHIDRA_INSTALL_DIR to override `install`. The delinker extension is
+# downloaded into ~/.cache/stds9/downloads/, checked, and installed into a
+# private settings directory under ~/.cache/stds9/ghidra-home/, so it never
+# touches the user's own Ghidra settings.
+
+[ghidra]
+install = "/opt/ghidra"
+version = "12.1.2"
+
+[delinker]
+version = "0.9.3"
+url = "https://github.com/boricj/ghidra-delinker-extension/releases/download/v0.9.3/ghidra_12.1.2_PUBLIC_20261030_ghidra-delinker-extension.zip"
+sha256 = "fb217778450c6473b10ea868417bd9a6121076b54aebd973242c0cae8d7177d0"

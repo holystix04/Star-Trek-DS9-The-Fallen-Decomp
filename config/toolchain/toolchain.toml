@@ -1,0 +1,22 @@
+# Pinned source of the VC6 SP3 tree.
+# tools/setup_toolchain does a sparse clone of `path` at `commit` into
+# ~/.cache/stds9/toolchain/ and checks every file against `sha256_list`.
+
+[vc6]
+description = "Visual C++ 6.0 SP3: cl 12.00.8168, c1/c1xx 12.00.8472, c2 12.00.8447, link 6.00.8447"
+repo = "https://github.com/nolffan/toolchains"
+commit = "bd4b75b8fd378b3c1986e5a8366031c04a2422ea"
+path = "msvc-6.00-8447"
+sha256_list = "msvc-6.00-8447.sha256"
+cross_checks = ["tr04.sha256"]
+
+# The VC6 tools take qsort from MSVCRT.dll, and link.exe sorts the import
+# address table with it. Wine's own msvcrt orders equal keys differently
+# from Windows', which reorders every relinked IAT. So the tools run on a
+# Windows msvcrt.dll: tools/setup_toolchain installs this one into the
+# toolchain's Wine prefix and selects it for the VC6 programs only.
+# The game ships it (its system/MSVCRT.DLL); --msvcrt takes another copy.
+[msvcrt]
+source = "system/MSVCRT.DLL"
+version = "5.0.0.7303"
+sha256 = "e390b0529fb9ee1214bb68302a4658b578134d92ab76bc5eb48f3badd843d210"

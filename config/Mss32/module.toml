@@ -1,0 +1,329 @@
+# Mss32.dll: RAD Game Tools' Miles Sound System 6.0d, as the game ships it.
+#
+# A normal (not incremental) link with VC6 SP3's linker, rebuilt in the
+# frozen layout all the same: all code and data delinked as
+# they stand, and the header fields set by tools/fixheader. The static
+# single-threaded C runtime (libc.lib, VC6 RTM objects) follows Miles' own
+# code in every section.
+#
+# The Rich header counts 9 C and 16 C++ objects built by VC6 SP3, one
+# object converted from OMF (the assembly mixers) and libc.lib's members.
+# The binary names none of its source files: the unit and file names here
+# are our own. Units are split where one object's code, data and
+# uninitialised data all end (string literals are pooled across objects:
+# each lands with the first object that uses it).
+
+[module]
+name = "Mss32"
+binary = "system/Mss32.dll"
+base = 0x21100000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x21134DF6
+source_root = "D:\\Miles"
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386"]
+libs = ["libc.lib", "kernel32.lib", "user32.lib", "winmm.lib"]
+# Miles' C sources: /O2 (frame pointers omitted, /Gy pads every function to
+# 16 bytes), and fastcall as the default convention (/Gr): the exported
+# AIL_ functions are declared stdcall (or cdecl, for the variadic ones).
+cflags = ["/W3", "/O2", "/G6", "/Gr", "/QIfist", "/DWIN32", "/DNDEBUG", "/D_WINDOWS"]
+includes = ["Mss32/Src"]
+groups = [
+	[".text$a",  0x21101000],  # Miles
+	[".text$b",  0x21133EE0],  # C runtime
+	[".rdata$a", 0x2113E000],  # import address table
+	[".rdata$b", 0x2113E214],  # Miles
+	[".rdata$c", 0x2113E6C8],  # C runtime, import directory, export directory
+	[".data$a",  0x21143000],  # C runtime's initialiser tables
+	[".data$b",  0x21143030],  # Miles
+	[".data$c",  0x2114D410],  # C runtime
+	[".bss$a",   0x2114E3BC],  # Miles
+	[".bss$b",   0x21152B9C],  # C runtime
+	[".bss$c",   0x21152EC8],  # Miles' common variables
+	[".bss$d",   0x21152ED0],  # the C runtime's common variables
+	[".rsrc",    0x21155000],
+]
+
+[header]
+pe_offset = 0x100
+reloc_vsize = 0x5b40
+rich = [[0x1, 0, 132], [0x13, 8034, 7], [0xb, 8168, 1], [0xa, 8168, 96], [0xe, 7299, 24], [0x6, 1735, 1], [0x5, 8447, 1], [0xa, 8447, 9], [0xb, 8447, 16], [0x4, 8447, 1]]
+directories = { export = [0x402a0, 0x2ce2], import = [0x3f738, 0x50], resource = [0x55000, 0x858], iat = [0x3e000, 0x214] }
+
+# DLL entry point, preferences, the service timers and the provider start-up.
+[[unit]]
+name = "mssdll"
+source = "Mss32/Src/mssdll.c"
+swapped = true
+ranges = [
+	[0x21101000, 0x21101DF0],
+	[0x21143030, 0x211431C8],
+	[0x2114E3BC, 0x2114E6C8],
+]
+
+# The exported AIL_ API: each function locks the Miles mutex, writes the
+# call to the debug log when asked, and calls the AIL_API_ function that does
+# the work (or thunks to the 16-bit DLL under Win32s).
+[[unit]]
+name = "mssapi"
+source = "Mss32/Src/mssapi.c"
+swapped = true
+ranges = [
+	[0x21101DF0, 0x211117D0],
+	[0x211431C8, 0x21146084],
+	[0x2114E6C8, 0x2114F830],
+	[0x21152EC8, 0x21152ED0],
+]
+
+# Memory blocks and whole-file reads and writes.
+[[unit]]
+name = "mssfile"
+source = "Mss32/Src/mssfile.c"
+swapped = true
+ranges = [
+	[0x211117D0, 0x21111BC0],
+	[0x21146084, 0x21146124],
+	[0x2114F830, 0x2114F834],
+]
+
+# Digital output: the DirectSound and waveOut back ends, the driver and its
+# samples, the mixer's service and the sample processors.
+[[unit]]
+name = "mssdig"
+source = "Mss32/Src/mssdig.c"
+swapped = true
+ranges = [
+	[0x21111BC0, 0x21117220],
+	[0x2113E214, 0x2113E250],
+	[0x21146124, 0x21146828],
+	[0x2114F834, 0x2114F8EC],
+]
+
+# The XMIDI sequencer and the midiOut driver.
+[[unit]]
+name = "mssxmidi"
+source = "Mss32/Src/mssxmidi.c"
+swapped = true
+ranges = [
+	[0x21117220, 0x2111A2D0],
+	[0x21146828, 0x21146990],
+	[0x2114F8EC, 0x21150400],
+]
+
+# The wave synthesizer: MIDI notes played on digital samples.
+[[unit]]
+name = "msswave"
+source = "Mss32/Src/msswave.c"
+swapped = true
+ranges = [
+	[0x2111A2D0, 0x2111AD10],
+	[0x2113E250, 0x2113E450],
+	[0x21146990, 0x211469F0],
+]
+
+# The mixers and ADPCM decoders, in assembly.
+[[unit]]
+name = "mssa32"
+source = "Mss32/Src/mssa32.asm"
+swapped = true
+ranges = [
+	[0x2111AD10, 0x211209E0],
+	[0x211469F0, 0x21147ED0],
+]
+
+# Red Book audio: CD playback through MCI, and the CD volume.
+[[unit]]
+name = "mssred"
+source = "Mss32/Src/mssred.c"
+swapped = true
+ranges = [
+	[0x211209E0, 0x211212A0],
+	[0x21147ED0, 0x21147EE8],
+	[0x21150400, 0x21150580],
+]
+
+# A file image read from memory, IFF and MIDI parsing, and the memory dump
+# the converters write into.
+[[unit]]
+name = "mssutil"
+source = "Mss32/Src/mssutil.c"
+swapped = true
+ranges = [
+	[0x211212A0, 0x21121A20],
+	[0x21147EE8, 0x21147F00],
+	[0x21150580, 0x2115058C],
+]
+
+[[unit]]
+name = "mssquick"
+source = "Mss32/Src/mssquick.c"
+swapped = true
+ranges = [
+	[0x21121A20, 0x211227C0],
+	[0x2113E450, 0x2113E458],
+	[0x21147F00, 0x21147F60],
+	[0x2115058C, 0x211505B8],
+]
+
+[[unit]]
+name = "mssstr"
+source = "Mss32/Src/mssstr.c"
+swapped = true
+ranges = [
+	[0x211227C0, 0x211242F0],
+	[0x21147F60, 0x21147FAC],
+	[0x211505B8, 0x211515D0],
+]
+
+[[unit]]
+name = "mssdls"
+source = "Mss32/Src/mssdls.c"
+swapped = true
+ranges = [
+	[0x211242F0, 0x21124CE0],
+	[0x21147FAC, 0x211481A8],
+]
+
+# The built-in DLS synthesiser.
+[[unit]]
+name = "dlssynth"
+source = "Mss32/Src/dlssynth.cpp"
+swapped = true
+ranges = [
+	[0x21124CE0, 0x21128660],
+	[0x2113E458, 0x2113E6C8],
+	[0x2113E6C8, 0x2113E750],
+	[0x211481A8, 0x211484FC],
+	[0x211515D0, 0x211515F0],
+]
+
+# Extracting DLS and samples from XMIDI and RIFF images, and finding them.
+[[unit]]
+name = "mssxtrct"
+source = "Mss32/Src/mssxtrct.c"
+swapped = true
+ranges = [
+	[0x21128660, 0x21129770],
+	[0x211484FC, 0x211485C4],
+	[0x211515F0, 0x21151DF0],
+]
+
+# Standard MIDI files to XMIDI.
+[[unit]]
+name = "mssm2x"
+source = "Mss32/Src/mssm2x.c"
+swapped = true
+ranges = [
+	[0x21129770, 0x2112AA90],
+	[0x211485C4, 0x21148788],
+	[0x21151DF0, 0x21152040],
+]
+
+# IMA ADPCM compression and decompression.
+[[unit]]
+name = "mssadpcm"
+source = "Mss32/Src/mssadpcm.c"
+swapped = true
+ranges = [
+	[0x2112AA90, 0x2112B1E0],
+	[0x2113E750, 0x2113E828],
+	[0x21148788, 0x211487C0],
+]
+
+# The Run-time Interface Broker.
+[[unit]]
+name = "rib"
+source = "Mss32/Src/rib.c"
+swapped = true
+ranges = [
+	[0x2112B1E0, 0x2112CC30],
+	[0x211487C0, 0x21148838],
+	[0x21152040, 0x21152A68],
+]
+
+# 3D audio providers.
+[[unit]]
+name = "mss3d"
+source = "Mss32/Src/mss3d.c"
+swapped = true
+ranges = [
+	[0x2112CC30, 0x2112E110],
+	[0x2113E828, 0x2113E830],
+	[0x21148838, 0x21148D3C],
+]
+
+# Pipeline filters.
+[[unit]]
+name = "mssflt"
+source = "Mss32/Src/mssflt.c"
+swapped = true
+ranges = [
+	[0x2112E110, 0x2112E5B0],
+	[0x21148D3C, 0x21148E14],
+	[0x21152A68, 0x21152A6C],
+]
+
+# A listing of a MIDI or XMIDI file, Roland MT-32 system exclusive messages
+# decoded.
+[[unit]]
+name = "msslmidi"
+source = "Mss32/Src/msslmidi.c"
+swapped = true
+ranges = [
+	[0x2112E5B0, 0x21130530],
+	[0x2113E830, 0x2113F19C],
+	[0x21148E14, 0x2114C854],
+	[0x21152A6C, 0x21152B8C],
+]
+
+# Tools that rewrite files: DLS merged into XMIDI, DLS compressed or cut down
+# to an XMIDI file's instruments, and ASI compression and decompression.
+[[unit]]
+name = "msstools"
+source = "Mss32/Src/msstools.c"
+ranges = [
+	[0x21130530, 0x21132FF0],
+	[0x2113F19C, 0x2113F1A0],
+	[0x2114C854, 0x2114C920],
+	[0x21152B8C, 0x21152B98],
+]
+
+# A listing of a DLS collection.
+[[unit]]
+name = "dlslist"
+source = "Mss32/Src/dlslist.c"
+swapped = true
+ranges = [
+	[0x21132FF0, 0x21133980],
+	[0x2114C920, 0x2114D2EC],
+	[0x21152B98, 0x21152B9C],
+]
+
+# Digital input through waveIn.
+[[unit]]
+name = "mssinput"
+source = "Mss32/Src/mssinput.c"
+swapped = true
+ranges = [
+	[0x21133980, 0x21133EE0],
+	[0x2114D2EC, 0x2114D410],
+]
+
+# The static C runtime, the import tables and the export directory.
+[[unit]]
+name = "crt"
+ranges = [
+	[0x21133EE0, 0x2113D632],
+	[0x2113E000, 0x2113E214],
+	[0x2113F1A0, 0x21142F82],
+	[0x21143000, 0x21143030],
+	[0x2114D410, 0x2114E3BC],
+	[0x21152B9C, 0x21152EC8],
+	[0x21152ED0, 0x21154278],
+]
+
+[[unit]]
+name = "resources"
+kind = "raw"
+ranges = [
+	[0x21155000, 0x21155858],
+]

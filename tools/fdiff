@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Show one function side by side: the original (left) and ours (right).
+
+    tools/fdiff Fire UnFractal '?AddSpark@UFireTexture@@AAEXHH@Z'
+    tools/fdiff Fire UnFractal 0x10501120
+
+Run tools/score first: it writes the comparable copy of the original object.
+Rows that differ are marked; '|' marks a different argument or relocation,
+'<' / '>' an instruction only one side has.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env, module, score  # noqa: E402
+
+
+def rows(side: dict, name: str) -> list[tuple[str, str]]:
+    for s in side.get("symbols", []):
+        if s.get("name") == name:
+            out = []
+            for ins in s.get("instructions", []):
+                i = ins.get("instruction")
+                kind = ins.get("diff_kind", "")
+                if i is None:
+                    out.append(("", kind))
+                    continue
+                addr = int(i.get("address", "0"))
+                out.append((f"{addr:5x}: {i['formatted']}", kind))
+            return out
+    return []
+
+
+def main() -> None:
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    mod = module.load(sys.argv[1])
+    unit = next(u for u in mod.units if u.name == sys.argv[2])
+    sym = sys.argv[3]
+    if sym.lower().startswith("0x"):
+        scores = json.loads((score.score_dir(mod) / "scores.json").read_text())
+        sym = next(f["name"] for f in scores[unit.name]["functions"] if f["address"] == int(sym, 16))
+    target = score.score_dir(mod) / f"{unit.name}.target.obj"
+    base = score.score_dir(mod) / f"{unit.name}.base.obj"
+    with tempfile.NamedTemporaryFile(suffix=".json") as f:
+        r = subprocess.run([str(env.tool("objdiff-cli")), "diff", "-1", str(target), "-2", str(base),
+                            sym, "-o", f.name, "--format", "json"], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(r.stderr)
+        d = json.loads(Path(f.name).read_text())
+    left, right = rows(d["left"], sym), rows(d.get("right", {}), sym)
+    width = max([len(t) for t, _ in left] + [20])
+    print(f"{sym}")
+    for k in range(max(len(left), len(right))):
+        lt, lk = left[k] if k < len(left) else ("", "")
+        rt, rk = right[k] if k < len(right) else ("", "")
+        kind = lk or rk
+        mark = " " if not kind or kind == "DIFF_NONE" else {
+            "DIFF_DELETE": "<", "DIFF_INSERT": ">"}.get(kind, "|")
+        print(f"{lt:<{width}} {mark} {rt}")
+
+
+if __name__ == "__main__":
+    main()

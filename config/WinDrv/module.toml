@@ -1,0 +1,138 @@
+# WinDrv.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Three source files, in link order: WinClient, WinDrv (which creates the
+# precompiled header, so it holds the exported classes' inline members) and
+# WinViewport. WinViewport.cpp also defines DirectInput's data formats, which
+# dinput.lib would otherwise supply. The jump table and the C runtime (with the
+# import thunks, the GUIDs of dxguid.lib and the export directory) are units of
+# their own.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place.
+
+[module]
+name = "WinDrv"
+binary = "system/WinDrv.dll"
+base = 0x11100000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x1110F119
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine", "Window"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib", "gdi32.lib", "winmm.lib", "dxguid.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# Epic's WinDrv.dsp, 8-bit.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2",
+          "/DWINDRV_API=__declspec(dllexport)", "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc", "Engine/Inc", "Window/Inc", "../Inc", "C3D/src"]
+pch = { header = "WinDrv.h", source = "WinDrv/Src/WinDrv.cpp" }
+# tools/check_headers: everything that declares exported names.
+headers = ["WinDrv.h"]
+annotated_headers = ["WinDrv/Inc/WinDrv.h"]
+groups = [
+	[".text$a",  0x11101000],  # incremental jump table
+	[".text$b",  0x111014C0],  # the source files' code
+	[".text$c",  0x1110E7E0],  # import thunks, C runtime stubs
+	[".text$p",  0x1110F1E0],  # the linker's padding after the code, shared out as each unit's room to grow
+	[".text$x",  0x11110370],  # exception-handling funclets
+	[".rdata$a", 0x11112000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x11112E50],  # dxguid.lib, C runtime
+	[".rdata$x", 0x111131D0],  # exception-handling tables
+	[".rdata$z", 0x11115340],  # export directory
+	[".CRT$XCA", 0x11117000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x11117104],  # static initialisers
+	[".CRT$XCZ", 0x1111721C],  # C runtime: the other initialiser tables
+	[".data$a",  0x11117530],
+	[".data$b",  0x1111B590],  # RTTI of type_info
+	[".bss$a",   0x1111B5A8],
+	[".bss$b",   0x1111C3AC],  # C runtime
+	[".idata",   0x1111D000],
+	[".rsrc",    0x11121000],
+]
+
+[header]
+pe_offset = 0xe8
+reloc_vsize = 0x1e71
+rich = [[0xe, 7299, 1], [0xa, 8447, 4], [0x13, 8034, 8], [0x0, 0, 11], [0x1, 0, 321], [0xb, 8447, 6], [0x6, 1735, 1], [0x4, 8447, 10]]
+directories = { export = [0x15340, 0x1500], import = [0x1d000, 0xb4], resource = [0x21000, 0x3c80], iat = [0x1d808, 0x754] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x11101000, 0x111014C0],
+]
+
+[[unit]]
+name = "WinClient"
+source = "WinDrv/Src/WinClient.cpp"
+swapped = true
+ranges = [
+	[0x111014C0, 0x11104BE0],
+	[0x1110F1E0, 0x1110F700],
+	[0x11110370, 0x11110720],
+	[0x11112000, 0x11112674],
+	[0x111131D0, 0x11113C58],
+	[0x11117104, 0x11117110],
+	[0x11117530, 0x11117C94],
+	[0x1111B5A8, 0x1111BD8C],
+]
+
+[[unit]]
+name = "WinDrv"
+source = "WinDrv/Src/WinDrv.cpp"
+swapped = true
+# A string of WinViewport.cpp, put into the padding after one of this file's.
+guests = [[0x11118814, 0x11118820]]
+ranges = [
+	[0x11104BE0, 0x111070D0],
+	[0x1110F700, 0x1110FA00],
+	[0x11110720, 0x11110800],
+	[0x11112674, 0x11112688],
+	[0x11113C58, 0x11113D70],
+	[0x11117C94, 0x11118970],
+	[0x1111BD8C, 0x1111BD90],
+]
+
+[[unit]]
+name = "WinViewport"
+source = "WinDrv/Src/WinViewport.cpp"
+swapped = true
+ranges = [
+	[0x111070D0, 0x1110E7E0],
+	[0x1110FA00, 0x11110370],
+	[0x11110800, 0x11111A8A],
+	[0x11112688, 0x11112E50],
+	[0x11113D70, 0x11115340],
+	[0x11117110, 0x1111721C],
+	[0x11118970, 0x1111B590],
+	[0x1111BD90, 0x1111C3AC],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x1110E7E0, 0x1110F1E0],
+	[0x11112E50, 0x111131D0],
+	[0x11115340, 0x11116840],
+	[0x11117000, 0x11117104],
+	[0x1111721C, 0x11117530],
+	[0x1111B590, 0x1111B5A8],
+	[0x1111C3AC, 0x1111C3E8],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x1111D000, 0x11120C83],
+]
+
+[[unit]]
+name = "resources"
+kind = "raw"
+ranges = [
+	[0x11121000, 0x11124C80],
+]
+

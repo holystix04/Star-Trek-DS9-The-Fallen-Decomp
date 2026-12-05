@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Header conformance: a module's headers must declare every
+name its DLL exports.
+
+    tools/check_headers Engine          names the headers get wrong or lack
+    tools/check_headers Engine --all    also declarations of exported classes
+                                        that the DLL does not export
+
+The headers (`headers` in module.toml) are compiled with browser information
+(cl /FR), which records every declaration's decorated name, also of functions
+nothing defines. What the compiler makes by itself (vtables, default
+constructors' closures, copies, string literals) has no declaration: those
+come from the objects and are checked by the link and the export table.
+Functions and data that only a .cpp declares are looked up in the module's
+compiled objects.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import coff, env, module, pe  # noqa: E402
+
+# Made by the compiler or a macro in a source file.
+IMPLICIT = re.compile(r"""\?\?_[7CEFGR]|\?\?_C@|\?__FUNC_NAME__@|autoclass|GPackage$|int[AU]\w+exec
+                          |\?\?4\w+@@QAEAAV?U?0@ABV?U?0@@Z|\?\?0(\w+)@@QAE@AB[VU]0@@Z|_DllMain|\?[A-Z]+_\w+@@3VFName@@A""", re.X)
+
+
+def declared(mod: module.Module) -> set[str]:
+    out = mod.build_dir / "headers" if hasattr(mod, "build_dir") else env.REPO / "build" / mod.name / "headers"
+    out.mkdir(parents=True, exist_ok=True)
+    source_dir = env.SRC / mod.name / "Src"
+    cpp = out / "headers.cpp"
+    cpp.write_text("".join(f'#include "{h}"\n' for h in mod.headers))
+    drive, top = mod.source_root.split("\\", 1)
+    incs = [module.include_flag(i, top) for i in mod.includes]
+    flags = [f for f in mod.cflags if not f.startswith("/Y")]
+    sbr, obj = out / "headers.sbr", out / "headers.obj"
+    cl = env.to_windows(env.vc6_dir() / "BIN" / "cl.exe")
+    args = ["/nologo", "/c", "/Od", *flags, "/I.", *incs, f"/FR{env.to_windows(sbr)}",
+            f"/Fo{env.to_windows(obj)}", env.to_windows(cpp)]
+    env.start_wineserver()
+    with env.source_tree_lock():
+        env.map_source_tree(drive, top)
+        cwd = "\\" + "\\".join([top, *source_dir.relative_to(env.SRC).parts])
+        r = subprocess.run([env.require("wine"), "cmd", "/c", f"{drive} && cd {cwd} && {cl} {' '.join(args)}"],
+                           env=env.wine_env(), capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(r.stdout + r.stderr)
+    # The names lie between binary fields: any question mark may start one.
+    names = set()
+    for m in re.finditer(rb"[\x21-\x7e]+", sbr.read_bytes()):
+        run = m.group().decode()
+        names.update(run[i:] for i, c in enumerate(run) if c == "?")
+    for o in [obj, *sorted((env.REPO / "build" / mod.name / "src").glob("*.obj"))]:
+        names |= {s.name for s in coff.load(o).symbols if s.storage == coff.CLASS_EXTERNAL and s.section > 0}
+    return names
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("modules", nargs="+")
+    ap.add_argument("--all", action="store_true")
+    args = ap.parse_args()
+    failed = False
+    for name in args.modules:
+        mod = module.load(name)
+        exports = [e.name for e in pe.load(mod.binary_path()).exports()[1] if e.name]
+        names = declared(mod)
+        missing = sorted(n for n in exports if n not in names and not IMPLICIT.match(n))
+        for n in missing:
+            print(f"{name}: not declared: {n}")
+        if args.all:
+            classes = {m.group(1) for e in exports if (m := re.match(r"\?\?_7(\w+)@@6B", e))}
+            extra = sorted(n for n in names - set(exports)
+                           if (m := re.match(r"\?\w+@(\w+)@@[A-Z]", n)) and m.group(1) in classes)
+            # Every tail that starts with a question mark was taken for a name.
+            extra = [n for n in extra if not any(m != n and m.endswith(n) for m in names)]
+            for n in extra:
+                print(f"{name}: not exported: {n}")
+        print(f"{name}: {len(exports) - len(missing)}/{len(exports)} exports accounted for")
+        failed |= bool(missing)
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    main()

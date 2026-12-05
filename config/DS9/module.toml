@@ -1,0 +1,104 @@
+# DS9.exe: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# The launcher (Launch.cpp) is one object; everything else is the
+# incremental jump table, the static LIBC and its padding. The image's
+# sections are split into groups (.text$a, .text$b, ...) wherever
+# the launcher's pieces and the rest alternate: the linker sorts the groups
+# by name, so each object's piece lands back in its place whatever the
+# order of the objects.
+
+[module]
+name = "DS9"
+binary = "system/DS9.exe"
+base = 0x10900000
+layout = "frozen"
+entry = "_stds9_entry"  # at 0x10922E7C
+# Import names, and the static C runtime's names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine", "Window"]
+libs = ["libc.lib", "dxguid.lib", "kernel32.lib", "user32.lib", "gdi32.lib", "advapi32.lib", "shell32.lib",
+        "ddraw.lib", "vfw32.lib"]
+link = ["/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/FIXED:NO", "/STACK:3000000", "/MERGE:.CRT=.data"]
+# How Launch.cpp is compiled: an 8-bit release build with the static
+# single-threaded C runtime (no /MD). /O2 brings function-level linking and
+# string pooling; most of the file then turns the optimizer off with
+# #pragma optimize.
+cflags = ["/Zp4", "/W4", "/vd0", "/GX", "/O2", "/Ob2", "/YX",
+          "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc", "Engine/Inc", "Window/Inc", "Launch/Src", "C3D/src"]
+groups = [
+	[".text$a",  0x10901000],  # incremental jump table
+	[".text$b",  0x10901A20],  # launcher code
+	[".text$c",  0x10921B1A],  # import thunks, LIBC
+	[".text$x",  0x1092C4A0],  # launcher exception-handling funclets
+	[".rdata$a", 0x10930000],  # launcher read-only data
+	[".rdata$b", 0x10931760],  # dxguid.lib, LIBC
+	[".rdata$x", 0x10933EF0],  # launcher exception-handling tables
+	[".rdata$z", 0x10938240],  # export directory
+	[".CRT$XCA", 0x10939000],  # LIBC: start of the initialiser tables
+	[".CRT$XCU", 0x10939104],  # launcher static initialisers
+	[".CRT$XCZ", 0x10939220],  # LIBC: the other initialiser tables
+	[".data$a",  0x10939C58],  # launcher data
+	[".data$b",  0x1093B2FC],  # LIBC data
+	[".data$c",  0x1093BE94],  # launcher pooled strings, second part
+	[".bss",     0x1093C160],  # launcher
+	[".bss$b",   0x10963AF8],  # LIBC
+	[".idata",   0x10966000],
+	[".rsrc",    0x1096B000],
+]
+
+[header]
+pe_offset = 0x100
+reloc_vsize = 0x4311
+rich = [[0xb, 8168, 9], [0xe, 7299, 11], [0xa, 8168, 70], [0x13, 8034, 12], [0x1, 0, 418], [0x0, 0, 1], [0x13, 9049, 5], [0xb, 8447, 1], [0x6, 1735, 1], [0x4, 8447, 7]]
+directories = { export = [0x38240, 0x150], import = [0x66000, 0xdc], resource = [0x6b000, 0x11dc], iat = [0x66a64, 0x988] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10901000, 0x10901A20],
+]
+
+[[unit]]
+name = "Launch"
+source = "Launch/Src/Launch.cpp"
+swapped = true
+ranges = [
+	[0x10901A20, 0x10921B1A],
+	[0x1092C4A0, 0x1092F6E7],
+	[0x10930000, 0x10931760],
+	[0x10933EF0, 0x10938240],
+	[0x10939104, 0x10939220],
+	[0x10939C58, 0x1093B2FC],
+	[0x1093BE94, 0x1093C160],
+	[0x1093C160, 0x10963AF8],
+]
+
+[[unit]]
+name = "libc"
+ranges = [
+	[0x10921B1A, 0x1092C4A0],
+	[0x10931760, 0x10933EF0],
+	[0x10938240, 0x10938390],
+	[0x10939000, 0x10939104],
+	[0x10939220, 0x10939C58],
+	[0x1093B2FC, 0x1093BE94],
+	[0x10963AF8, 0x109654C0],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10966000, 0x1096AA45],
+]
+
+[[unit]]
+name = "resources"
+kind = "raw"
+ranges = [
+	[0x1096B000, 0x1096C1DC],
+]

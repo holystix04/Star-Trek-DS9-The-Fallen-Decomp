@@ -1,0 +1,579 @@
+/*=============================================================================
+	UnEdExp.cpp: the editor's exporters: text buffers, sounds, music,
+	classes (as C++ headers and as script), polygon lists, brushes and
+	levels.
+=============================================================================*/
+
+#include "EditorPrivate.h"
+
+// UnParams.cpp.
+EDITOR_API TCHAR* SetFVECTOR( TCHAR* Dest, const FVector* Value );
+
+// FUNCTION: EDITOR 0x102672C0
+void UTextBufferExporterTXT::StaticConstructor()
+{
+	guard(UTextBufferExporterTXT::StaticConstructor);
+
+	SupportedClass = UTextBuffer::StaticClass();
+	bText = 1;
+	new(Formats)FString(TEXT("TXT"));
+
+	unguard;
+}
+// The text, without the blank lines and spaces at either end.
+// FUNCTION: EDITOR 0x10267420
+UBOOL UTextBufferExporterTXT::ExportText( UObject* Object, const TCHAR* Type, FOutputDevice& Ar, FFeedbackContext* Warn )
+{
+	guard(UTextBufferExporterTXT::ExportText);
+	UTextBuffer* TextBuffer = CastChecked<UTextBuffer>( Object );
+	FString Str( TextBuffer->Text );
+
+	TCHAR* Start = const_cast<TCHAR*>(*Str);
+	TCHAR* End   = Start + Str.Len();
+	while( Start<End && (Start[0]=='\r' || Start[0]=='\n' || Start[0]==' ') )
+		Start++;
+	while( End>Start && (End [-1]=='\r' || End [-1]=='\n' || End [-1]==' ') )
+		End--;
+	*End = 0;
+
+	Ar.Log( Start );
+
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(UTextBufferExporterTXT);
+
+/*-----------------------------------------------------------------------------
+	USoundExporterWAV.
+-----------------------------------------------------------------------------*/
+
+// FUNCTION: EDITOR 0x10267770
+void USoundExporterWAV::StaticConstructor()
+{
+	guard(USoundExporterWAV::StaticConstructor);
+
+	SupportedClass = USound::StaticClass();
+	bText = 0;
+	new(Formats)FString(TEXT("WAV"));
+
+	unguard;
+}
+// FUNCTION: EDITOR 0x102678D0
+UBOOL USoundExporterWAV::ExportBinary( UObject* Object, const TCHAR* Type, FArchive& Ar, FFeedbackContext* Warn )
+{
+	guard(USoundExporterWAV::ExportBinary);
+	USound* Sound = CastChecked<USound>( Object );
+	Sound->Data.Load();
+	Ar.Serialize( &Sound->Data(0), Sound->Data.Num() );
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(USoundExporterWAV);
+
+/*-----------------------------------------------------------------------------
+	UMusicExporterTracker.
+-----------------------------------------------------------------------------*/
+
+// FUNCTION: EDITOR 0x10267AF0
+void UMusicExporterTracker::StaticConstructor()
+{
+	guard(UMusicExporterTracker::StaticConstructor);
+
+	SupportedClass = UMusic::StaticClass();
+	bText = 0;
+	new(Formats)FString(TEXT("*"));
+
+	unguard;
+}
+// FUNCTION: EDITOR 0x10267C50
+UBOOL UMusicExporterTracker::ExportBinary( UObject* Object, const TCHAR* Type, FArchive& Ar, FFeedbackContext* Warn )
+{
+	guard(UMusicExporterTracker::ExportBinary);
+	UMusic* Music = CastChecked<UMusic>( Object );
+	Music->Data.Load();
+	Ar.Serialize( &Music->Data(0), Music->Data.Num() );
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(UMusicExporterTracker);
+
+/*-----------------------------------------------------------------------------
+	UClassExporterH.
+-----------------------------------------------------------------------------*/
+
+// FUNCTION: EDITOR 0x10269990
+static void RecursiveTagNames( UClass* Class )
+{
+	guard(RecursiveTagNames);
+	if( (Class->GetFlags() & RF_TagExp) && (Class->GetFlags() & RF_Native) )
+		for( TFieldIterator<UFunction> Function(Class); Function && Function.GetStruct()==Class; ++Function )
+			if
+			(	(Function->FunctionFlags & FUNC_Event)
+			&&	!Function->GetSuperFunction() )
+				Function->GetFName().SetFlags( RF_TagExp );
+	for( TObjectIterator<UClass> It; It; ++It )
+		if( It->GetSuperClass()==Class )
+			RecursiveTagNames( *It );
+	unguard;
+}
+
+// FUNCTION: EDITOR 0x10267E70
+void UClassExporterH::StaticConstructor()
+{
+	guard(UClassExporterH::StaticConstructor);
+
+	SupportedClass = UClass::StaticClass();
+	bText = 1;
+	new(Formats)FString(TEXT("H"));
+
+	unguard;
+}
+
+// Calibration only: VC6 orders some reloads by how many symbols are declared
+// before a function, and an empty struct counts as eight.
+struct FExportTextSymbolCount {};
+
+//
+// Native classes as the C++ header the engine is built with: their enums,
+// structs, event parameter blocks and declarations, then those of their
+// subclasses, and the names and native functions at the top and bottom.
+//
+// FUNCTION: EDITOR 0x10267FD0
+UBOOL UClassExporterH::ExportText( UObject* Object, const TCHAR* Type, FOutputDevice& Ar, FFeedbackContext* Warn )
+{
+	guard(UClassExporterH::ExportText);
+	UClass* Class = CastChecked<UClass>( Object );
+
+	TCHAR API[256];
+	appStrcpy( API, Class->GetOuter()->GetName() );
+	appStrupr( API );
+
+	if( RecursionDepth==0 )
+	{
+		DidTop = 0;
+		RecursiveTagNames( Class );
+	}
+
+	if( Class->GetFlags() & RF_TagExp )
+	{
+		if( !DidTop )
+		{
+			DidTop = 1;
+			Ar.Logf
+			(
+				TEXT("/*===========================================================================\r\n")
+				TEXT("    C++ class definitions exported from UnrealScript.\r\n")
+				TEXT("    This is automatically generated by the tools.\r\n")
+				TEXT("    DO NOT modify this manually! Edit the corresponding .uc files instead!\r\n")
+				TEXT("===========================================================================*/\r\n")
+				TEXT("#if _MSC_VER\r\n")
+				TEXT("#pragma pack (push,%i)\r\n")
+				TEXT("#endif\r\n")
+				TEXT("\r\n")
+				TEXT("#ifndef %s_API\r\n")
+				TEXT("#define %s_API DLL_IMPORT\r\n")
+				TEXT("#endif\r\n")
+				TEXT("\r\n")
+				TEXT("#ifndef NAMES_ONLY\r\n")
+				TEXT("#define AUTOGENERATE_NAME(name) extern %s_API FName %s_##name;\r\n")
+				TEXT("#define AUTOGENERATE_FUNCTION(cls,idx,name)\r\n")
+				TEXT("#endif\r\n")
+				TEXT("\r\n"),
+				PROPERTY_ALIGNMENT,
+				API,
+				API,
+				API,
+				API
+			);
+			for( INT i=0; i<FName::GetMaxNames(); i++ )
+				if( FName::GetEntry(i) && (FName::GetEntry(i)->Flags & RF_TagExp) )
+					Ar.Logf( TEXT("AUTOGENERATE_NAME(%s)\r\n"), *FName((EName)(i)) );
+			for( i=0; i<FName::GetMaxNames(); i++ )
+				if( FName::GetEntry(i) )
+					FName::GetEntry(i)->Flags &= ~RF_TagExp;
+			Ar.Logf( TEXT("\r\n#ifndef NAMES_ONLY\r\n\r\n") );
+		}
+
+		for( TFieldIterator<UEnum> ItE(Class); ItE && ItE.GetStruct()==Class; ++ItE )
+		{
+			if( ItE->GetOuter()==Class )
+			{
+				Ar.Logf( TEXT("%senum %s\r\n{\r\n"), appSpc(TextIndent), ItE->GetName() );
+				for( INT i=0; i<ItE->Names.Num(); i++ )
+					Ar.Logf( TEXT("%s    %-24s=%i,\r\n"), appSpc(TextIndent), *ItE->Names(i), i );
+				if( appStrchr(*ItE->Names(0),'_') )
+				{
+					TCHAR Temp[256];
+					appStrcpy( Temp, *ItE->Names(0) );
+					appStrcpy( appStrchr(Temp,'_'),TEXT("_MAX"));
+					Ar.Logf( TEXT("%s    %-24s=%i,\r\n"), appSpc(TextIndent), Temp, i );
+				}
+				Ar.Logf( TEXT("};\r\n") );
+			}
+			else Ar.Logf( TEXT("%senum %s;\r\n"), appSpc(TextIndent), ItE->GetName() );
+		}
+
+		for( TFieldIterator<UStruct> ItS(Class); ItS && ItS.GetStruct()==Class; ++ItS )
+		{
+			if( ItS->GetFlags() & RF_Native )
+			{
+				Ar.Logf( TEXT("struct %s_API %s"), API, ItS->GetNameCPP() );
+				if( ItS->SuperField )
+					Ar.Logf(TEXT(" : public %s\r\n"), ItS->GetSuperStruct()->GetNameCPP() );
+				Ar.Logf( TEXT("\r\n{\r\n") );
+				for( TFieldIterator<UProperty> It2(*ItS); It2; ++It2 )
+				{
+					if( It2.GetStruct()==*ItS )
+					{
+						Ar.Logf( appSpc(TextIndent+4) );
+						It2->ExportCpp( Ar, 0, 0 );
+						Ar.Logf(TEXT(";\r\n"));
+					}
+				}
+				Ar.Logf( TEXT("};\r\n\r\n") );
+			}
+		}
+
+		for( TFieldIterator<UConst> ItC(Class); ItC && ItC.GetStruct()==Class; ++ItC )
+		{
+			FString V = ItC->Value;
+			while( V.Left(1)==TEXT(" ") )
+				V=V.Mid(1);
+			if( V.Len()>1 && V.Left(1)==TEXT("'") && V.Right(1)==TEXT("'") )
+				V = V.Mid(1,V.Len()-2);
+			Ar.Logf( TEXT("#define UCONST_%s %s\r\n"), ItC->GetName(), *V );
+		}
+		if( TFieldIterator<UConst>(Class) )
+			Ar.Logf( TEXT("\r\n") );
+
+		TFieldIterator<UFunction> Function(Class);
+		TFieldIterator<UProperty> It(Class);
+		for( Function = TFieldIterator<UFunction>(Class); Function && Function.GetStruct()==Class; ++Function )
+		{
+			if
+			(	(Function->FunctionFlags & FUNC_Event)
+			&&	(!Function->GetSuperFunction()) )
+			{
+				Ar.Logf( TEXT("struct %s_event%s_Parms\r\n"), Class->GetNameCPP(), Function->GetName() );
+				Ar.Log( TEXT("{\r\n") );
+				for( It=TFieldIterator<UProperty>(*Function); It && (It->PropertyFlags&CPF_Parm); ++It )
+				{
+					Ar.Log( TEXT("    ") );
+					It->ExportCpp( Ar, 1, 0 );
+					Ar.Log( TEXT(";\r\n") );
+				}
+				Ar.Log( TEXT("};\r\n") );
+			}
+		}
+		
+		Ar.Logf( TEXT("class %s_API %s"), API, Class->GetNameCPP() );
+		if( Class->GetSuperClass() )
+			Ar.Logf( TEXT(" : public %s\r\n"), Class->GetSuperClass()->GetNameCPP() );
+		Ar.Logf( TEXT("{\r\npublic:\r\n") );
+
+		TFieldIterator<UProperty> LastIt = NULL;
+		for( It = TFieldIterator<UProperty>(Class); It; ++It )
+		{
+			if( It.GetStruct()==Class && It->ElementSize )
+			{
+				Ar.Logf( appSpc(TextIndent+4) );
+				It->ExportCpp( Ar, 0, 0 );
+				if (It->IsA(UBoolProperty::StaticClass()))
+				{
+					if (LastIt == NULL || !LastIt->IsA(UBoolProperty::StaticClass()))
+						Ar.Logf( TEXT(" GCC_PACK(%i)"), PROPERTY_ALIGNMENT );
+				} else {
+					if (LastIt != NULL && LastIt->IsA(UBoolProperty::StaticClass()))
+						Ar.Logf( TEXT(" GCC_PACK(%i)"), PROPERTY_ALIGNMENT );
+				}
+				Ar.Logf( TEXT(";\r\n") );
+			}
+			LastIt = It;
+		}
+
+		for( Function = TFieldIterator<UFunction>(Class); Function && Function.GetStruct()==Class; ++Function )
+			if( Function->FunctionFlags & FUNC_Native )
+				Ar.Logf( TEXT("    DECLARE_FUNCTION(exec%s);\r\n"), Function->GetName() );
+
+		for( Function = TFieldIterator<UFunction>(Class); Function && Function.GetStruct()==Class; ++Function )
+		{
+			if
+			(	(Function->FunctionFlags & FUNC_Event)
+			&&	(!Function->GetSuperFunction()) )
+			{
+				UProperty* Return = Function->GetReturnProperty();
+				Ar.Log( TEXT("    ") );
+				if( !Return )
+					Ar.Log( TEXT("void") );
+				else
+					Return->ExportCppItem( Ar );
+
+				INT ParmCount=0;
+				Ar.Logf( TEXT(" event%s("), Function->GetName() );
+				for( TFieldIterator<UProperty> It(*Function); It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+				{
+					if( ParmCount++ )
+						Ar.Log(TEXT(", "));
+					It->ExportCpp( Ar, 0, 1 );
+				}
+				Ar.Log( TEXT(")\r\n") );
+
+				Ar.Log( TEXT("    {\r\n") );
+				if( ParmCount || Return )
+				{
+					Ar.Logf( TEXT("        %s_event%s_Parms Parms;\r\n"), Class->GetNameCPP(), Function->GetName() );
+
+					for( It=TFieldIterator<UProperty>(*Function); It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+					{
+						if( It->ArrayDim>1 )
+							Ar.Logf( TEXT("        appMemcpy(&Parms.%s,&%s,sizeof(Parms.%s));\r\n"), It->GetName(), It->GetName(), It->GetName() );
+						else
+							Ar.Logf( TEXT("        Parms.%s=%s;\r\n"), It->GetName(), It->GetName() );
+					}
+					if( Return && !Cast<UStrProperty>(Return) )
+						Ar.Logf( TEXT("        Parms.%s=0;\r\n"), Return->GetName() );
+					Ar.Logf( TEXT("        ProcessEvent(FindFunctionChecked(%s_%s),&Parms);\r\n"), API, Function->GetName() );
+				}
+				else Ar.Logf( TEXT("        ProcessEvent(FindFunctionChecked(%s_%s),NULL);\r\n"), API, Function->GetName() );
+
+				for( It=TFieldIterator<UProperty>(*Function); It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+				{
+					if( It->PropertyFlags & CPF_OutParm )
+					{
+						if( It->ArrayDim>1 )
+							Ar.Logf( TEXT("        appMemcpy(&%s,&Parms.%s,sizeof(%s));\r\n"), It->GetName(), It->GetName(), It->GetName() );
+						else
+							Ar.Logf( TEXT("        %s=Parms.%s;\r\n"), It->GetName(), It->GetName() );
+					}
+				}
+
+				if( Return )
+					Ar.Logf( TEXT("        return Parms.%s;\r\n"), Return->GetName() );
+				Ar.Log( TEXT("    }\r\n") );
+			}
+		}
+
+		Ar.Logf( TEXT("    DECLARE_CLASS(%s,"), Class->GetNameCPP() );
+		Ar.Logf( TEXT("%s,0"), Class->GetSuperClass()->GetNameCPP() );
+		if( Class->ClassFlags & CLASS_Transient      )
+			Ar.Log( TEXT("|CLASS_Transient") );
+		if( Class->ClassFlags & CLASS_Config )
+			Ar.Log( TEXT("|CLASS_Config") );
+		if( Class->ClassFlags & CLASS_NativeReplication )
+			Ar.Log( TEXT("|CLASS_NativeReplication") );
+		Ar.Logf( TEXT(")\r\n") );
+		FString Filename = FString(TEXT("..")) * Class->GetOuter()->GetName() * TEXT("Inc") * Class->GetNameCPP() + TEXT(".h");
+		if( GFileManager->FileSize(*Filename) > 0 )
+			Ar.Logf( TEXT("    #include \"%s.h\"\r\n"), Class->GetNameCPP() );
+		else
+			Ar.Logf( TEXT("    NO_DEFAULT_CONSTRUCTOR(%s)\r\n"), Class->GetNameCPP() );
+
+		Ar.Logf( TEXT("};\r\n") );
+
+		Ar.Logf( TEXT("\r\n") );
+	}
+
+	RecursionDepth++;
+	for( TObjectIterator<UClass> It; It; ++It )
+		if( It->GetSuperClass()==Class )
+			UExporter::ExportToOutputDevice( *It, this, Ar, TEXT("H"), TextIndent );
+	RecursionDepth--;
+
+	if( RecursionDepth==0 )
+	{
+		Ar.Logf( TEXT("#endif\r\n") );
+		Ar.Logf( TEXT("\r\n") );
+
+		for( TObjectIterator<UClass> It; It; ++It )
+			if( It->GetFlags() & RF_TagExp )
+				for( TFieldIterator<UFunction> Function(*It); Function && Function.GetStruct()==*It; ++Function )
+					if( Function->FunctionFlags & FUNC_Native )
+						Ar.Logf( TEXT("AUTOGENERATE_FUNCTION(%s,%i,exec%s);\r\n"), It->GetNameCPP(), Function->iNative ? Function->iNative : -1, Function->GetName() );
+
+		Ar.Logf( TEXT("\r\n") );
+		Ar.Logf( TEXT("#ifndef NAMES_ONLY\r\n") );
+		Ar.Logf( TEXT("#undef AUTOGENERATE_NAME\r\n") );
+		Ar.Logf( TEXT("#undef AUTOGENERATE_FUNCTION\r\n") );
+		Ar.Logf( TEXT("#endif NAMES_ONLY\r\n") );
+
+		Ar.Logf( TEXT("\r\n") );
+		Ar.Logf( TEXT("#if _MSC_VER\r\n") );
+		Ar.Logf( TEXT("#pragma pack (pop)\r\n") );
+		Ar.Logf( TEXT("#endif\r\n") );
+	}
+
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(UClassExporterH);
+
+/*-----------------------------------------------------------------------------
+	UClassExporterUC.
+-----------------------------------------------------------------------------*/
+
+// FUNCTION: EDITOR 0x10269C40
+void UClassExporterUC::StaticConstructor()
+{
+	guard(UClassExporterUC::StaticConstructor);
+
+	SupportedClass = UClass::StaticClass();
+	bText = 1;
+	new(Formats)FString(TEXT("UC"));
+
+	unguard;
+}
+// A class's script, then the defaults that differ from its parent's.
+// FUNCTION: EDITOR 0x10269DA0
+UBOOL UClassExporterUC::ExportText( UObject* Object, const TCHAR* Type, FOutputDevice& Ar, FFeedbackContext* Warn )
+{
+	guard(UClassExporterUC::ExportText);
+	UClass* Class = CastChecked<UClass>( Object );
+
+#line 436
+	check(Class->Defaults.Num());
+	check(Class->ScriptText);
+	UExporter::ExportToOutputDevice( Class->ScriptText, NULL, Ar, TEXT("txt"), TextIndent );
+
+	Ar.Log( TEXT("\r\n\r\ndefaultproperties\r\n{\r\n") );
+	ExportProperties
+	(
+		Ar,
+		Class,
+		&Class->Defaults(0),
+		TextIndent+4,
+		Class->GetSuperClass(),
+		Class->GetSuperClass() ? &Class->GetSuperClass()->Defaults(0) : NULL
+	);
+	Ar.Log( TEXT("}\r\n") );
+
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(UClassExporterUC);
+
+/*-----------------------------------------------------------------------------
+	USoundExporterWAV.
+-----------------------------------------------------------------------------*/
+
+// FUNCTION: EDITOR 0x1026A080
+void UPolysExporterT3D::StaticConstructor()
+{
+	guard(UPolysExporterT3D::StaticConstructor);
+
+	SupportedClass = UPolys::StaticClass();
+	bText = 1;
+	new(Formats)FString(TEXT("T3D"));
+
+	unguard;
+}
+// FUNCTION: EDITOR 0x1026A1E0
+UBOOL UPolysExporterT3D::ExportText( UObject* Object, const TCHAR* Type, FOutputDevice& Ar, FFeedbackContext* Warn )
+{
+	guard(UPolysExporterT3D::ExportText);
+	UPolys* Polys = CastChecked<UPolys>( Object );
+
+	Ar.Logf( TEXT("%sBegin PolyList\r\n"), appSpc(TextIndent) );
+	for( INT i=0; i<Polys->Element.Num(); i++ )
+	{
+		FPoly* Poly = &Polys->Element(i);
+		TCHAR TempStr[256];
+
+		Ar.Logf( TEXT("%s   Begin Polygon"), appSpc(TextIndent) );
+		if( Poly->ItemName != NAME_None )
+			Ar.Logf( TEXT(" Item=%s"), *Poly->ItemName );
+		if( Poly->Texture )
+			Ar.Logf( TEXT(" Texture=%s"), Poly->Texture->GetName() );
+		if( Poly->PolyFlags != 0 )
+			Ar.Logf( TEXT(" Flags=%i"), Poly->PolyFlags );
+		if( Poly->iLink != INDEX_NONE )
+			Ar.Logf( TEXT(" Link=%i"), Poly->iLink );
+		Ar.Logf( TEXT("\r\n") );
+
+		Ar.Logf( TEXT("%s      Origin   %s\r\n"), appSpc(TextIndent), SetFVECTOR(TempStr,&Poly->Base) );
+		Ar.Logf( TEXT("%s      Normal   %s\r\n"), appSpc(TextIndent), SetFVECTOR(TempStr,&Poly->Normal) );
+		if( Poly->PanU!=0 || Poly->PanV!=0 )
+			Ar.Logf( TEXT("%s      Pan      U=%i V=%i\r\n"), appSpc(TextIndent), Poly->PanU, Poly->PanV );
+		Ar.Logf( TEXT("%s      TextureU %s\r\n"), appSpc(TextIndent), SetFVECTOR(TempStr,&Poly->TextureU) );
+		Ar.Logf( TEXT("%s      TextureV %s\r\n"), appSpc(TextIndent), SetFVECTOR(TempStr,&Poly->TextureV) );
+		for( INT j=0; j<Poly->NumVertices; j++ )
+			Ar.Logf( TEXT("%s      Vertex   %s\r\n"), appSpc(TextIndent), SetFVECTOR(TempStr,&Poly->Vertex[j]) );
+		Ar.Logf( TEXT("%s   End Polygon\r\n"), appSpc(TextIndent) );
+	}
+	Ar.Logf( TEXT("%sEnd PolyList\r\n"), appSpc(TextIndent) );
+
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(UPolysExporterT3D);
+
+/*-----------------------------------------------------------------------------
+	UModelExporterT3D.
+-----------------------------------------------------------------------------*/
+
+// FUNCTION: EDITOR 0x1026A720
+void UModelExporterT3D::StaticConstructor()
+{
+	guard(UModelExporterT3D::StaticConstructor);
+
+	SupportedClass = UModel::StaticClass();
+	bText = 1;
+	new(Formats)FString(TEXT("T3D"));
+
+	unguard;
+}
+// FUNCTION: EDITOR 0x1026A880
+UBOOL UModelExporterT3D::ExportText( UObject* Object, const TCHAR* Type, FOutputDevice& Ar, FFeedbackContext* Warn )
+{
+	guard(UModelExporterT3D::ExportText);
+	UModel* Model = CastChecked<UModel>( Object );
+
+	Ar.Logf( TEXT("%sBegin Brush Name=%s\r\n"), appSpc(TextIndent), Model->GetName() );
+	UExporter::ExportToOutputDevice( Model->Polys, NULL, Ar, Type, TextIndent+3 );
+	Ar.Logf( TEXT("%sEnd Brush\r\n"), appSpc(TextIndent) );
+
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(UModelExporterT3D);
+
+/*-----------------------------------------------------------------------------
+	ULevelExporterT3D.
+-----------------------------------------------------------------------------*/
+
+// FUNCTION: EDITOR 0x1026AB20
+void ULevelExporterT3D::StaticConstructor()
+{
+	guard(ULevelExporterT3D::StaticConstructor);
+
+	SupportedClass = ULevel::StaticClass();
+	bText = 1;
+	new(Formats)FString(TEXT("T3D"));
+	new(Formats)FString(TEXT("COPY"));
+
+	unguard;
+}
+// The level's actors (only the selected ones when copying).
+// FUNCTION: EDITOR 0x1026AD40
+UBOOL ULevelExporterT3D::ExportText( UObject* Object, const TCHAR* Type, FOutputDevice& Ar, FFeedbackContext* Warn )
+{
+	guard(ULevelExporterT3D::ExportText);
+	ULevel* Level = CastChecked<ULevel>( Object );
+
+	Ar.Logf( TEXT("%sBegin Map\r\n"), appSpc(TextIndent) );
+	UBOOL AllSelected = appStricmp(Type,TEXT("COPY"))!=0;
+	for( INT iActor=0; iActor<Level->Actors.Num(); iActor++ )
+	{
+		AActor* Actor = Level->Actors(iActor);
+		if( Actor && !Cast<ACamera>(Actor) && (AllSelected ||Actor->bSelected) )
+		{
+			Ar.Logf( TEXT("%sBegin Actor Class=%s Name=%s\r\n"), appSpc(TextIndent), Actor->GetClass()->GetName(), Actor->GetName() );
+			ExportProperties( Ar, Actor->GetClass(), (BYTE*)Actor, TextIndent+3, Actor->GetClass(), &Actor->GetClass()->Defaults(0) );
+			Ar.Logf( TEXT("%sEnd Actor\r\n"), appSpc(TextIndent) );
+		}
+	}
+	Ar.Logf( TEXT("%sEnd Map\r\n"), appSpc(TextIndent) );
+
+	return 1;
+	unguard;
+}
+IMPLEMENT_CLASS(ULevelExporterT3D);

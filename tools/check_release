@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Check a module's release build (`ninja release`) against the original.
+
+    tools/check_release Window build/release/system/Window.dll
+
+The release build links our compiled sources the ordinary way, so its
+layout is its own; what has to agree with the original is what other
+modules and the engine see from outside:
+  - the export table: every original export, with its ordinal (UE1 finds
+    native classes and functions by export name). Extra exports are only
+    reported: objects can export inline members the original's did not;
+  - the DLLs it imports from: no new ones, and every one of ours that the
+    original used;
+  - resources: present if the original has them.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import module, pe  # noqa: E402
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    mod = module.load(sys.argv[1])
+    orig, new = pe.load(mod.binary_path()), pe.load(Path(sys.argv[2]))
+    exp_orig = {(e.ordinal, e.name) for e in orig.exports()[1]}
+    exp_new = {(e.ordinal, e.name) for e in new.exports()[1]}
+    problems = [f"export @{o} {n} is missing or has another ordinal" for o, n in sorted(exp_orig - exp_new)][:20]
+    if orig.exports()[0] != new.exports()[0]:
+        problems.append(f"export DLL name {new.exports()[0]!r}, original {orig.exports()[0]!r}")
+    extra = sorted(n for _, n in exp_new - exp_orig)
+    dlls_orig = {i.dll.lower() for i in orig.imports()}
+    dlls_new = {i.dll.lower() for i in new.imports()}
+    problems += [f"imports from {d}, which the original does not" for d in sorted(dlls_new - dlls_orig)]
+    problems += [f"no longer imports from {d}" for d in sorted(dlls_orig - dlls_new)]
+    if orig.directories[pe.DIR_RESOURCE][1] and not new.directories[pe.DIR_RESOURCE][1]:
+        problems.append("has no resources; the original has")
+    for p in problems:
+        print(f"check_release: {mod.name}: {p}")
+    if problems:
+        sys.exit(1)
+    note = f", {len(extra)} more than the original, e.g. {extra[0]}" if extra else ""
+    print(f"check_release: {mod.name}: ok ({len(exp_new)} exports{note}; "
+          f"imports from {', '.join(sorted(dlls_new))})")
+
+
+if __name__ == "__main__":
+    main()

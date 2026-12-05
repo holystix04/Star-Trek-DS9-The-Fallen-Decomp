@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Install the DirectX 7 SDK files the build needs: the
+headers D3DDrv is compiled against and the dxguid.lib DS9.exe's release
+link uses.
+
+    tools/setup_directx --from DIR   install from an SDK on disk (its root, with Inc/ and Lib/), then verify
+    tools/setup_directx --verify     verify what is on disk only
+
+config/toolchain/directx7.toml describes them; every file is
+checked against its SHA-256 list. They go into ~/.cache/stds9/directx7/
+(Inc/, Lib/), which config/ names as "cache:directx7/Inc" (module.toml) and
+"cache:directx7/Lib/dxguid.lib" (release.toml), and are never committed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env, hashes  # noqa: E402
+
+
+def log(msg: str) -> None:
+    print(f"setup_directx: {msg}", flush=True)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--from", dest="source", type=Path, help="the SDK's root directory")
+    ap.add_argument("--verify", action="store_true", help="verify what is on disk only")
+    args = ap.parse_args()
+
+    with open(env.CONFIG / "toolchain" / "directx7.toml", "rb") as f:
+        cfg = tomllib.load(f)["directx7"]
+    expected = hashes.read_list(env.CONFIG / "toolchain" / cfg["sha256_list"])
+    dest = env.CACHE / "directx7"
+    if not args.verify:
+        missing = [name for name, digest in expected.items()
+                   if not (dest / name).is_file() or hashes.sha256(dest / name) != digest]
+        if missing and args.source is None:
+            sys.exit("setup_directx: the SDK files are not installed; give the SDK's root with --from DIR")
+        source = args.source.expanduser() if args.source else Path()
+        # Check every file before any is copied: a half-installed SDK would be used.
+        for name in missing:
+            if not (source / name).is_file():
+                sys.exit(f"setup_directx: {source / name} not found")
+            if hashes.sha256(source / name) != expected[name]:
+                sys.exit(f"setup_directx: {source / name} is not the pinned file")
+        for name in missing:
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            (dest / name).write_bytes((source / name).read_bytes())
+    sys.exit(0 if hashes.verify_tree(dest, expected, log) else 1)
+
+
+if __name__ == "__main__":
+    main()

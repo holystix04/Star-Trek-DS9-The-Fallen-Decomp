@@ -1,0 +1,32 @@
+# Names for addresses in MeTaLDrv.dll: "0x<address> <symbol>".
+#
+# Exported functions take their export names (tools/delink); these are the
+# functions MeTaLDrv does not export, so their delinked originals pair with
+# ours when scored and placed.
+
+# UnMeTaL.cpp
+0x10601000 ??3@YAXPAX@Z
+0x10601CD0 ??_EUMeTaLRenderDevice@@UAEPAXI@Z
+
+# UnMeTaL.cpp's data.
+0x1060C030 ?MetalResolutions@@3PAUFMetalResolution@@A
+0x1060C130 ?CombineModulate@@3UMTLCOMBINE@@A
+0x1060C160 ?CombineDecal@@3UMTLCOMBINE@@A
+0x1060C190 ?CombineLightMap@@3UMTLCOMBINE@@A
+0x1060C1C0 ?CombineDisable@@3UMTLCOMBINE@@A
+0x1060C1F0 ?CombineFogMap@@3UMTLCOMBINE@@A
+0x1060C654 ?GammaRamp@@3PAEA
+0x1060CA58 ?SurfaceVertsMS1@@3PAUMTLVERTEX_2@@A
+0x1061CA58 ?FlashRamp@@3PAEA
+0x1061CE58 ?SurfaceUV@@3PAUMTLUV@@A
+0x10620E58 ?SurfaceVertsGX4@@3PAUMTLVERTEX_3@@A
+0x10634E58 ?GouraudVertsMS1@@3PAUMTLVERTEX_1@@A
+0x10635650 ?SurfaceVertsGX3@@3PAUMTLVERTEX_TL@@A
+0x10645650 ?GouraudVertsGX3@@3PAUMTLVERTEX_TL@@A
+0x10645A54 ?wFarFactor@?N@??SetFogDistance@UMeTaLRenderDevice@@UAEHMVFColor@@@Z@4KB
+0x10645A58 ?wNearFactor@?N@??SetFogDistance@UMeTaLRenderDevice@@UAEHMVFColor@@@Z@4KB
+
+# Templates and library classes instantiated here.
+0x10605B80 ??_GUBoolProperty@@UAEPAXI@Z
+0x106074C0 ??1?$TArray@D@@QAE@XZ
+0x10607570 ?Clamp@@YAHHHH@Z

@@ -1,0 +1,27 @@
+# Text files are stored with LF and checked out with LF on every platform.
+* text=auto eol=lf
+
+# Visual Basic 5 sources (src/EdSrc): the VB5 IDE and compiler expect CRLF.
+*.vbp text eol=crlf
+*.frm text eol=crlf
+*.bas text eol=crlf
+*.cls text eol=crlf
+
+# Binary files; never committed (see README.md), but never converted either.
+*.exe binary
+*.dll binary
+*.obj binary
+*.lib binary
+*.exp binary
+*.res binary
+*.frx binary
+*.ocx binary
+*.u    binary
+*.utx  binary
+*.uax  binary
+*.umx  binary
+*.dsm  binary
+*.iso  binary
+*.png  binary
+*.ico  binary
+*.bmp  binary

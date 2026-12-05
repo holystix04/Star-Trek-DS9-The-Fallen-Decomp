@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Build an import library from a module's committed .def.
+
+    tools/implib config/Core/Core.def build/lib/Core.lib
+
+The .def records the export table with its ordinals, but lib.exe makes an
+import library that imports by ordinal whenever the .def gives one. The
+original binaries import by name, so the ordinals are dropped first; lib
+then gives each import the hint the DLL's sorted name table implies, which
+is what the original import libraries recorded.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env  # noqa: E402
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    src, out = Path(sys.argv[1]), Path(sys.argv[2])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    names_only = out.with_suffix(".def")
+    names_only.write_text(re.sub(r"[ \t]+@\d+", "", src.read_text()))
+    env.start_wineserver()
+    r = env.run_vc6("lib.exe", ["/nologo", "/machine:ix86", f"/def:{env.to_windows(names_only)}",
+                                f"/out:{env.to_windows(out)}"], capture_output=True, text=True)
+    sys.stdout.write("".join(l + "\n" for l in r.stdout.splitlines() if "Creating library" not in l))
+    sys.exit(r.returncode)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,26 @@
+# Native helper tools, pinned. tools/setup_tools installs
+# them into ~/.cache/stds9/bin/.
+
+# Per-function scoring. A release binary, checked by its SHA-256.
+[objdiff]
+version = "3.8.3"
+url = "https://github.com/encounter/objdiff/releases/download/v3.8.3/objdiff-cli-linux-x86_64"
+sha256 = "e823ae932a56c68dcd86b68d12f2268c953e0c027402162c8a6dfa6a00d65008"
+binary = "objdiff-cli"
+
+# The assembler for Fire's three routines. The VC6 tree has no ML, and
+# the originals were built by an ML old enough to leave no Rich entry.
+# JWasm follows MASM 6's encodings and is built here from a pinned commit.
+[jwasm]
+version = "2.21"
+repo = "https://github.com/Baron-von-Riedesel/JWasm"
+commit = "77ccfcd8bd8da810b1e6edb4ce9a1919c9172c6a"
+makefile = "GccUnix.mak"
+output = "build/GccUnixR/jwasm"
+binary = "jwasm"
+
+# The emulator behind tools/equiv, in a Python environment of its own.
+[emulator.packages]
+unicorn = "2.1.4"
+capstone = "5.0.7"
+numpy = "2.5.5"

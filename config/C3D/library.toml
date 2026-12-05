@@ -1,0 +1,19 @@
+# The C3D library: The Collective's mesh and animation code, a static library
+# built from D:\C3D\src (the path C3DFile.cpp's asserts keep) and linked into
+# Engine.dll, Render.dll and Miles.dll. Its members are units
+# of each module that links them (`library = "C3D"` in module.toml); they
+# compile with these settings.
+#
+# Flags: VC6's default release build (/O2, which brings /Gy and /Gf: string
+# literals are pooled with UnMiles' copies) and exceptions. RTTI is off: the
+# one polymorphic class (C3DMesh.cpp's archive) has no RTTI locator before
+# its vtable. typeid(T).name(), which tags the memory accounting, needs no
+# /GR for the non-polymorphic types it's used on. C3D includes Core's
+# headers: it allocates through GMalloc and logs through GLog.
+
+[library]
+dir = "C3D"  # in src/
+source_root = "D:\\C3D"
+cflags = ["/Zp4", "/W3", "/GX", "/O2", "/YX",
+          "/DCORE_API=__declspec(dllimport)", "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["Core/Inc"]

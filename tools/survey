@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Draft a module's config/<Module>/module.toml from its binary.
+
+    tools/survey OpenGLDrv > config/OpenGLDrv/module.toml   (then edit)
+
+Finds what the link itself added, so that the rest is the module's own
+objects:
+  - import thunks, and library code and data (tools/stds9/libmap.py);
+  - the import address table, import and export tables, resources;
+  - the section groups: .text$x (exception funclets), .rdata$r (RTTI),
+    .xdata$x (exception tables), .CRT$X?? (initialiser tables), .bss.
+It prints one "object" unit holding everything else; split that by source
+file by hand. Check the result with tools/delink and ./configure.py && ninja.
+
+Written for normally linked images (Fire.dll). Incrementally linked ones
+(every other in-scope binary) pad sections and import
+tables, which this does not model.
+"""
+
+from __future__ import annotations
+
+import argparse
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import coff, env, libmap, linkorder, pe  # noqa: E402
+
+FUNCINFO_MAGIC = 0x19930520
+
+
+def binary_for(module: str) -> tuple[str, Path]:
+    for ext in (".dll", ".exe"):
+        p = env.original(f"system/{module}{ext}")
+        if p.is_file():
+            return f"system/{module}{ext}", p
+    sys.exit(f"error: no system/{module}.dll or .exe")
+
+
+def thunk_run_start(img: pe.Image) -> int | None:
+    """Start of the longest run of back-to-back jmp [IAT] thunks: where the
+    linker began adding library code to .text."""
+    base = img.image_base
+    slots = {base + i.iat_rva for i in img.imports()}
+    t = img.section(".text")
+    code = img.read(t.va, t.vsize)
+    is_thunk = [False] * len(code)
+    for k in range(len(code) - 5):
+        if code[k:k + 2] == b"\xff\x25" and struct.unpack_from("<I", code, k + 2)[0] in slots:
+            is_thunk[k] = True
+    best, k = (0, None), 0
+    while k < len(code):
+        if is_thunk[k]:
+            j = k
+            while j < len(code) and is_thunk[j]:
+                j += 6
+            if (j - k) // 6 > best[0]:
+                best = ((j - k) // 6, k)
+            k = j
+        else:
+            k += 1
+    return base + t.va + best[1] if best[1] is not None and best[0] >= 2 else None
+
+
+def throw_infos(img: pe.Image, throw_thunk: int | None) -> list[int]:
+    """Addresses of the throw tables: each _TI a throw passes to
+    _CxxThrowException (push offset _TI ... call), its catchable-type array,
+    and the catchable types."""
+    if throw_thunk is None:
+        return []
+    base = img.image_base
+    t = img.section(".text")
+    code = img.read(t.va, t.vsize)
+    out = set()
+    for k in range(len(code) - 5):
+        if code[k] != 0xE8 or base + t.va + k + 5 + struct.unpack_from("<i", code, k + 1)[0] != throw_thunk:
+            continue
+        for back in range(5, 24):
+            j = k - back
+            if j >= 0 and code[j] == 0x68:
+                ti = struct.unpack_from("<I", code, j + 1)[0]
+                sec = img.section_of(ti - base)
+                if sec is None or sec.characteristics & coff.SCN_MEM_EXECUTE:
+                    continue
+                out.add(ti)
+                cta = img.u32(ti + 12 - base)
+                if img.section_of(cta - base):
+                    out.add(cta)
+                    for n in range(img.u32(cta - base)):
+                        out.add(img.u32(cta + 4 + 4 * n - base))
+                break
+    return sorted(out)
+
+
+def xdata_items(img: pe.Image, handler_targets: set[int]) -> list[int]:
+    """Addresses of exception-handling tables: every FuncInfo a handler stub
+    (mov eax, FuncInfo; jmp __CxxFrameHandler) names, and what it points to."""
+    base = img.image_base
+    t = img.section(".text")
+    code = img.read(t.va, t.vsize)
+    out = []
+    for k in range(len(code) - 10):
+        if code[k] == 0xB8 and code[k + 5] == 0xE9:
+            dest = base + t.va + k + 10 + struct.unpack_from("<i", code, k + 6)[0]
+            if dest not in handler_targets:
+                continue
+            fi = struct.unpack_from("<I", code, k + 1)[0]
+            if img.section_of(fi - base) is None or img.u32(fi - base) != FUNCINFO_MAGIC:
+                continue
+            _, nstates, unwind, ntry, trymap = struct.unpack("<IIIII", img.read(fi - base, 20))
+            out.append(fi)
+            if nstates:
+                out.append(unwind)
+            if ntry:
+                out.append(trymap)
+                for n in range(ntry):
+                    _, _, _, ncatch, handlers = struct.unpack("<IIIII", img.read(trymap + 20 * n - base, 20))
+                    if ncatch:
+                        out.append(handlers)
+    return out
+
+
+def link_kind(img: pe.Image) -> str:
+    return "/DLL" if img.data[img.pe_offset + 23] & 0x20 else ""
+
+
+def frozen(module: str, rel: str, img: pe.Image) -> None:
+    """A whole frozen-layout config for an incrementally linked image: one
+    delinked unit holding all code and data, the import tables as an
+    'imports' unit, the export directory left to the linker, and the header
+    values tools/fixheader sets."""
+    base = img.image_base
+    groups, ranges, linker, imports, raws = [], [], [], [], []
+    for sec in img.sections:
+        lo, hi = base + sec.va, base + sec.va + sec.vsize
+        if sec.name == ".reloc":
+            continue
+        if sec.name == ".idata":
+            groups.append((".idata", lo))
+            imports.append((lo, hi))
+            continue
+        if sec.name == ".rsrc":
+            groups.append((".rsrc", lo))
+            raws.append((lo, hi))
+            continue
+
+        if sec.characteristics & coff.SCN_MEM_WRITE and sec.vsize > sec.raw_size:
+            # Initialised data, then .bss: the boundary goes after the last
+            # non-zero byte, where the initialised part still fills raw_size.
+            raw = img.read(sec.va, sec.raw_size)
+            last = len(raw.rstrip(b"\0"))
+            b = max((last + 3) & ~3, sec.raw_size - 0xFFF if sec.raw_size else 0)
+            b = (b + 3) & ~3
+            groups += [(sec.name, lo), (".bss", lo + b)]
+            ranges += [(lo, lo + b), (lo + b, hi)]
+            continue
+        groups.append((sec.name, lo))
+        ranges.append((lo, hi))
+    entry = base + img.entry_rva
+    print(f"# {Path(rel).name}: an incremental link, rebuilt in the frozen layout:")
+    print("# all code and data delinked as they stand, the import tables as their own")
+    print("# object, and the header fields a normal link writes differently set by")
+    print("# tools/fixheader. Drafted by tools/survey --frozen.\n")
+    print(f'[module]\nname = "{module}"\nbinary = "{rel}"\nbase = {base:#x}\nlayout = "frozen"')
+    print(f'entry = "_stds9_entry@12"  # at 0x{entry:08X}' if "/DLL" in link_kind(img)
+          else f'entry = "_stds9_entry"  # at 0x{entry:08X}')
+    kind = link_kind(img)
+    sub = struct.unpack_from("<H", img.data, img.pe_offset + 24 + 68)[0]
+    link = ([kind] if kind else []) + [f"/SUBSYSTEM:{'WINDOWS' if sub == 2 else 'CONSOLE'}", "/MACHINE:I386"]
+    if not kind and any(x.name == ".reloc" for x in img.sections):
+        link.append("/FIXED:NO")  # an EXE with relocations
+    sr, sc, hr, hc = struct.unpack_from("<IIII", img.data, img.pe_offset + 24 + 72)
+    if (sr, sc) != (0x100000, 0x1000):
+        link.append(f"/STACK:{sr},{sc}" if sc != 0x1000 else f"/STACK:{sr}")
+    if (hr, hc) != (0x100000, 0x1000):
+        link.append(f"/HEAP:{hr},{hc}" if hc != 0x1000 else f"/HEAP:{hr}")
+    print(f"link = {link!r}".replace("'", '"'))
+    print("groups = [")
+    for name, at in groups:
+        print(f'\t["{name}",{" " * (9 - len(name))}0x{at:08X}],')
+    print("]\n")
+    print("[header]")
+    print(f"pe_offset = {img.pe_offset:#x}")
+    reloc = next((x for x in img.sections if x.name == ".reloc"), None)
+    if reloc:
+        print(f"reloc_vsize = {reloc.vsize:#x}")
+    print("rich = [" + ", ".join(f"[{e.prodid:#x}, {e.build}, {e.count}]" for e in img.rich()) + "]")
+    # The export directory is delinked with the rest (its RVAs never move in
+    # a frozen layout); the linker only learns of it through this entry.
+    dirs = {"export": img.directories[pe.DIR_EXPORT], "import": img.directories[pe.DIR_IMPORT],
+            "resource": img.directories[pe.DIR_RESOURCE], "iat": img.directories[pe.DIR_IAT]}
+    dirs = {k: v for k, v in dirs.items() if v[0]}
+    print("directories = { " + ", ".join(f"{k} = [{v[0]:#x}, {v[1]:#x}]" for k, v in dirs.items()) + " }\n")
+    print(f'[[unit]]\nname = "{module}"\nranges = [')
+    for s, e in ranges:
+        print(f"\t[0x{s:08X}, 0x{e:08X}],")
+    print("]\n")
+    for title, kind_, rs in (("imports", "imports", imports), ("resources", "raw", raws),
+                             ("made by the linker", "linker", linker)):
+        if rs:
+            print(f'[[unit]]\nname = "{title}"\nkind = "{kind_}"\nranges = [')
+            for s, e in rs:
+                print(f"\t[0x{s:08X}, 0x{e:08X}],")
+            print("]\n")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("module")
+    ap.add_argument("--frozen", action="store_true", help="whole frozen-layout config for an incremental link")
+    ap.add_argument("--lib", action="append", default=[], help="library to look for (default: msvcrt.lib)")
+    args = ap.parse_args()
+    rel, path = binary_for(args.module)
+    img = pe.load(path)
+    if args.frozen:
+        frozen(args.module, rel, img)
+        return
+    base = img.image_base
+    libs = [env.vc6_dir() / "LIB" / name for name in (args.lib or ["msvcrt.lib"])]
+    text = img.section(".text")
+    text_end = base + text.va + text.vsize
+
+    start = thunk_run_start(img)
+    lm = libmap.map_libraries(img, libs, [(start or base + text.va, text_end)])
+    placed = [p for p in lm.sections if p.size]
+    code_lib = [p for p in placed if img.section_of(p.start - base).characteristics & coff.SCN_MEM_EXECUTE]
+    lib_text_start = start if start else min(p.start for p in code_lib)
+    # The library region runs on through library code, thunks and padding.
+    thunks = linkorder.thunks(img, [(lib_text_start, text_end)])
+    spans = sorted([(p.start, p.start + p.size) for p in code_lib] + [(t, t + 6) for t in thunks.values()])
+    pos = lib_text_start
+    while pos < text_end:
+        hit = next((e for s, e in spans if s <= pos < e), None)
+        if hit:
+            pos = hit
+        elif img.read(pos - base, 1)[0] in (0xCC, 0x90):
+            pos += 1
+        else:
+            break
+    lib_text_end = pos
+    while lib_text_end > lib_text_start and img.read(lib_text_end - 1 - base, 1)[0] in (0xCC, 0x90):
+        lib_text_end -= 1
+    thunks = {s: t for s, t in thunks.items() if t < lib_text_end}
+
+    notes = []
+    groups: list[tuple[str, int, str]] = [(".text", base + text.va, "")]
+
+    # .text$x: object funclets after the library code.
+    rest = img.read(lib_text_end - base, text_end - lib_text_end)
+    k = 0
+    while k < len(rest) and rest[k] in (0xCC, 0x00, 0x90):
+        k += 1
+    if k < len(rest):
+        # Any padding before the funclets goes with the first object's.
+        groups.append((".text$x", lib_text_end, f"exception-handling funclets from {lib_text_end + k:#x}"))
+
+    # Exception tables.
+    handler = lm.symbols.get("___CxxFrameHandler") or next(
+        (t for s, t in thunks.items() if any(i.name == "__CxxFrameHandler" and base + i.iat_rva == s
+                                             for i in img.imports())), None)
+    throw = next((t for s, t in thunks.items() if any(i.name == "_CxxThrowException" and base + i.iat_rva == s
+                                                       for i in img.imports())), None)
+    xd = xdata_items(img, {handler} if handler else set()) + throw_infos(img, throw)
+
+    # Linker tables.
+    exp_rva, exp_size = img.directories[pe.DIR_EXPORT]
+    imp_rva, _ = img.directories[pe.DIR_IMPORT]
+    iat_rva, iat_size = img.directories[pe.DIR_IAT]
+
+    for sec in img.sections:
+        lo, hi = base + sec.va, base + sec.va + sec.vsize
+        if sec.name == ".text" or sec.name == ".reloc":
+            continue
+        if sec.name in (".idata", ".rsrc"):
+            groups.append((sec.name, lo, "made by the linker" if sec.name == ".idata" else "resources"))
+            continue
+        in_sec = [p for p in placed if lo <= p.start < hi]
+        if sec.name == ".rdata":
+            pos = lo
+            if iat_rva and lo <= base + iat_rva < hi:
+                groups.append((".idata$5", base + iat_rva, "import address table"))
+                pos = base + iat_rva + iat_size
+            groups.append((".rdata", pos, ""))
+            rr = [p for p in in_sec if p.name == ".rdata$r"]
+            if rr:
+                groups.append((".rdata$r", min(p.start for p in rr), "run-time type information"))
+            xin = [a for a in xd if lo <= a < hi]
+            if xin:
+                groups.append((".xdata$x", min(xin), "exception-handling tables (check the start)"))
+            if imp_rva and lo <= base + imp_rva < hi:
+                groups.append((".idata", base + imp_rva, "import directory and names (check the end)"))
+            if exp_rva and lo <= base + exp_rva < hi:
+                groups.append((".edata", base + exp_rva, "export directory"))
+        elif sec.name == ".data":
+            crt = {n: lm.symbols.get(n) or lm.defined.get(n) for n in ("___xc_a", "___xc_z", "___xi_a", "___xi_z")}
+            if crt["___xc_a"]:
+                a, z = crt["___xc_a"], crt["___xc_z"]
+                groups += [(".CRT$XCA", a, ""), (".CRT$XCU", a + 4, "static initialisers"), (".CRT$XCZ", z, "")]
+                xia = crt["___xi_a"] or z + 4
+                groups += [(".CRT$XIA", xia, "check"), (".CRT$XIZ", (crt["___xi_z"] or xia + 4), "check")]
+                groups.append((".data", (crt["___xi_z"] or xia + 4) + 4, "check the alignment"))
+            else:
+                groups.append((".data", lo, ""))
+            dd = [p for p in in_sec if p.name == ".data"]
+            if dd:
+                bss = max(p.start + p.size for p in dd)
+            else:
+                bss = base + sec.va + sec.raw_size
+                notes.append(".bss start is a guess (no library .data to end the initialised part)")
+            groups.append((".bss", bss, ""))
+        else:
+            notes.append(f"section {sec.name} not understood")
+
+    groups.sort(key=lambda g: g[1])
+    # Each group runs to the next one or to the end of its section.
+    bounds = []
+    for k, (name, at, _) in enumerate(groups):
+        sec = img.section_of(at - base)
+        g_end = base + sec.va + sec.vsize
+        if k + 1 < len(groups) and groups[k + 1][1] < g_end:
+            g_end = groups[k + 1][1]
+        bounds.append((name, at, g_end))
+
+    # Library pieces are always the tail of their group: they load last.
+    commons = [v for n, v in lm.symbols.items() if not n.startswith("__imp_")]
+    obj_ranges, lib_out, linker_out = [], [], []
+    for name, at, g_end in bounds:
+        if name in (".idata$5", ".idata", ".edata", ".rsrc"):
+            linker_out.append((at, g_end))
+            continue
+        if name.startswith(".CRT$X") and name != ".CRT$XCU" and name != ".CRT$XIU":
+            lib_out.append((at, g_end))
+            continue
+        if name == ".text":
+            lib_lo, lib_hi = lib_text_start, lib_text_end
+        else:
+            starts = [p.start for p in placed if p.name == name and at <= p.start < g_end]
+            if name == ".bss":
+                starts += [v for v in commons if at <= v < g_end]
+            lib_lo, lib_hi = (min(starts), g_end) if starts else (g_end, g_end)
+        if lib_lo > at:
+            obj_ranges.append((at, lib_lo))
+        if lib_hi > lib_lo:
+            lib_out.append((lib_lo, lib_hi))
+        if name == ".text" and lib_hi < g_end:
+            pad = img.read(lib_hi - base, g_end - lib_hi)
+            if any(b not in (0xCC, 0x90, 0x00) for b in pad):
+                notes.append(f".text after the library code ({lib_hi:#x}-{g_end:#x}) is not padding")
+
+    print(f"# {Path(rel).name}: drafted by tools/survey; check every boundary marked 'check'.")
+    for n in notes:
+        print(f"# NOTE: {n}")
+    print()
+    print("[module]")
+    print(f'name = "{args.module}"')
+    print(f'binary = "{rel}"')
+    print(f"base = {base:#x}")
+    deps = [d for d in ("Core", "Engine", "Window", "Render")
+            if any(Path(i.dll).stem.lower() == d.lower() for i in img.imports())]
+    print(f"imports = {deps!r}".replace("'", '"'))
+    print(f"libs = {[lib.name for lib in libs]!r}".replace("'", '"'))
+    print('link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386"]')
+    print("groups = [")
+    for name, at, why in groups:
+        print(f'\t["{name}",{" " * (9 - len(name))}0x{at:08X}],' + (f"  # {why}" if why else ""))
+    print("]\n")
+    print("# Library members found:")
+    for s, e, n in lm.ranges():
+        print(f"#   0x{s:08X}-0x{e:08X} {n}")
+    print()
+    for title, kind, ranges in (("TODO: split by source file", "object", obj_ranges),
+                                ("import thunks and libraries", "library", lib_out),
+                                ("made by the linker", "linker", linker_out)):
+        print(f'[[unit]]\nname = "{title}"' + (f'\nkind = "{kind}"' if kind != "object" else "") + "\nranges = [")
+        for s, e in ranges:
+            print(f"\t[0x{s:08X}, 0x{e:08X}],")
+        print("]\n")
+
+
+if __name__ == "__main__":
+    main()

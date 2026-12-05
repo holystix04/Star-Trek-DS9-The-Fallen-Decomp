@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Score each source unit's functions against the original.
+
+    tools/score Fire                 summary per unit
+    tools/score Fire -f              every function, worst first
+    tools/score Fire -f --unit UnFractal
+
+Builds nothing: run ninja first. Writes build/<Module>/score/scores.json,
+which tools/check and tools/progress read. See tools/stds9/score.py for how
+the objects are compared.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import module, score  # noqa: E402
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("modules", nargs="+")
+    ap.add_argument("-f", "--functions", action="store_true", help="list every function")
+    ap.add_argument("--unit", help="only this unit")
+    args = ap.parse_args()
+    for name in args.modules:
+        mod = module.load(name)
+        units = score.score_module(mod, args.unit)
+        out = score.score_dir(mod) / "scores.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # A single unit's scores replace its own entry and keep the others'.
+        scores = json.loads(out.read_text()) if args.unit and out.is_file() else {}
+        scores.update({u.name: {
+            "source": u.source, "language": u.language, "built": u.built, "errors": u.errors,
+            "functions": [{"name": f.name, "address": f.address, "size": f.size, "match": f.match}
+                          for f in u.functions]} for u in units})
+        out.write_text(json.dumps(scores, indent=1) + "\n")
+        for u in units:
+            fs = u.functions
+            matched = sum(1 for f in fs if f.match >= 100.0)
+            state = "swapped" if next(x for x in mod.units if x.name == u.name).swapped else "original"
+            print(f"{name}/{u.name}: {matched}/{len(fs)} functions match, "
+                  f"{u.matched_bytes}/{u.code_bytes} code bytes ({state}{'' if u.built else ', not built'})")
+            for e in u.errors:
+                print(f"  {e}")
+            if args.functions:
+                for f in sorted(fs, key=lambda f: (f.match, f.address or 0)):
+                    addr = f"{f.address:#010x}" if f.address is not None else "?"
+                    print(f"  {f.match:6.1f}%  {addr}  {f.size:5x}  {f.name}")
+
+
+if __name__ == "__main__":
+    main()

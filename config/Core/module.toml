@@ -1,0 +1,294 @@
+# Core.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Split into its 20 source files (16 of them hold code or data), in link
+# order. Core was compiled without /Gy: each object has one main .text
+# section, followed by the COMDATs of the inline and template functions it
+# emitted first, and the incremental linker pads every section by a quarter
+# (code) or a fifth (data) of its size. Those pads, the static initialisers
+# in .CRT$XCU and each file's guard names mark the boundaries.
+# The image's sections are split into groups (.text$a, .text$b, ...) so the
+# linker puts each object's pieces back in place; the C runtime stubs, the
+# import thunks and the export directory are the "crt" unit.
+
+[module]
+name = "Core"
+binary = "system/Core.dll"
+base = 0x10100000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x1016E119
+# Names for the import thunks and the C runtime's code (a frozen link uses
+# none of these libraries).
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib", "advapi32.lib", "shell32.lib", "ole32.lib", "winmm.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/STACK:3000000", "/MERGE:.CRT=.data"]
+# How Core's files are compiled (Epic's Core.dsp, 8-bit): /Ox without /Gy,
+# so each object keeps one main .text section.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/Ox", "/Ot", "/Oa", "/Og", "/Oi", "/Ob2",
+          "/DCORE_API=__declspec(dllexport)", "/D_WINDOWS", "/DNDEBUG", "/DWIN32"]
+includes = ["../Inc"]
+groups = [
+	[".text$a",  0x10101000],  # incremental jump table
+	[".text$b",  0x101057F0],  # the source files' code
+	[".text$c",  0x1016DC54],  # import thunks, C runtime stubs
+	[".text$x",  0x1016E200],  # exception-handling funclets
+	[".rdata$a", 0x10174000],  # read-only data: guard names, vtables
+	[".rdata$b", 0x10178B70],  # C runtime
+	[".rdata$x", 0x10178E98],  # exception-handling tables
+	[".rdata$z", 0x10188320],  # export directory
+	[".CRT$XCA", 0x101A3000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x101A3104],  # static initialisers
+	[".CRT$XCZ", 0x101A3880],  # C runtime: the other initialiser tables
+	[".data$a",  0x101A3B90],
+	[".data$b",  0x101ABA20],  # C runtime
+	[".bss",     0x101ABA38],
+	[".bss$b",   0x10252F1C],  # C runtime
+	[".idata",   0x10253000],
+]
+
+[header]
+pe_offset = 0xe8
+reloc_vsize = 0xac81
+rich = [[0xc, 7291, 3], [0xe, 7299, 5], [0xa, 8447, 4], [0x1, 0, 75], [0x13, 8034, 13], [0xb, 8447, 20], [0x4, 8447, 3]]
+directories = { export = [0x88320, 0x1a545], import = [0x153000, 0xa0], iat = [0x153334, 0x294] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10101000, 0x101057F0],
+]
+
+[[unit]]
+name = "Core"
+source = "Core/Src/Core.cpp"
+swapped = true
+ranges = [
+	[0x101057F0, 0x101202E0],
+	[0x1016E200, 0x1016FAE0],
+	[0x10174000, 0x10175A24],
+	[0x10178E98, 0x1017ADB0],
+	[0x101A3104, 0x101A312C],
+	[0x101A3B90, 0x101A4074],
+	[0x101ABA38, 0x101E6BC8],
+]
+
+[[unit]]
+name = "UExporter"
+source = "Core/Src/UExporter.cpp"
+swapped = true
+ranges = [
+	[0x101202E0, 0x10121A60],
+	[0x1016FAE0, 0x1016FC70],
+	[0x10175A24, 0x10175BE8],
+	[0x1017ADB0, 0x1017B210],
+	[0x101A312C, 0x101A3138],
+	[0x101A4074, 0x101A43A8],
+	[0x101E6BC8, 0x101E71D0],
+]
+
+[[unit]]
+name = "UFactory"
+source = "Core/Src/UFactory.cpp"
+swapped = true
+ranges = [
+	[0x10121A60, 0x101228F0],
+	[0x1016FC70, 0x1016FD10],
+	[0x10175BE8, 0x10175C64],
+	[0x1017B210, 0x1017B450],
+	[0x101A3138, 0x101A3144],
+	[0x101A43A8, 0x101A4578],
+	[0x101E71D0, 0x101E77DC],
+]
+
+[[unit]]
+name = "UnAnsi"
+source = "Core/Src/UnAnsi.cpp"
+swapped = true
+ranges = [
+	[0x101228F0, 0x101231F0],
+	[0x1016FD10, 0x1016FD40],
+	[0x10175C64, 0x10175CAC],
+	[0x1017B450, 0x1017B5A8],
+	[0x101A4578, 0x101A45A4],
+	[0x101E77DC, 0x101E7CB0],
+]
+
+[[unit]]
+name = "UnBits"
+source = "Core/Src/UnBits.cpp"
+swapped = true
+ranges = [
+	[0x101231F0, 0x10123F40],
+	[0x1016FD40, 0x1016FDA0],
+	[0x10175CAC, 0x10175D00],
+	[0x1017B5A8, 0x1017B6A8],
+	[0x101A45A4, 0x101A45C4],
+]
+
+[[unit]]
+name = "UnCache"
+source = "Core/Src/UnCache.cpp"
+swapped = true
+ranges = [
+	[0x10123F40, 0x10125550],
+	[0x1016FDA0, 0x1016FE10],
+	[0x10175D00, 0x10175DFC],
+	[0x1017B6A8, 0x1017BAE8],
+	[0x101A45C4, 0x101A4E48],
+]
+
+[[unit]]
+name = "UnClass"
+source = "Core/Src/UnClass.cpp"
+swapped = true
+ranges = [
+	[0x10125550, 0x1012B310],
+	[0x1016FE10, 0x10170180],
+	[0x10175DFC, 0x10176244],
+	[0x1017BAE8, 0x1017CE28],
+	[0x101A3144, 0x101A3180],
+	[0x101A4E48, 0x101A5818],
+	[0x101E7CB0, 0x101EA0E0],
+]
+
+[[unit]]
+name = "UnCoreNet"
+source = "Core/Src/UnCoreNet.cpp"
+swapped = true
+ranges = [
+	[0x1012B310, 0x1012E200],
+	[0x10170180, 0x101703A0],
+	[0x10176244, 0x101764B8],
+	[0x1017CE28, 0x1017D8C0],
+	[0x101A3180, 0x101A318C],
+	[0x101A5818, 0x101A5A04],
+	[0x101EA0E0, 0x101EA6E0],
+]
+
+[[unit]]
+name = "UnCorSc"
+source = "Core/Src/UnCorSc.cpp"
+swapped = true
+ranges = [
+	[0x1012E200, 0x101441C0],
+	[0x101703A0, 0x10170C00],
+	[0x101764B8, 0x101766A4],
+	[0x1017D8C0, 0x1017E8B8],
+	[0x101A318C, 0x101A3650],
+	[0x101A5A04, 0x101A65A4],
+	[0x101EA6E0, 0x101EFECC],
+]
+
+[[unit]]
+name = "UnMath"
+source = "Core/Src/UnMath.cpp"
+swapped = true
+ranges = [
+	[0x101441C0, 0x10145020],
+	[0x10170C00, 0x10170C20],
+	[0x101766A4, 0x10176734],
+	[0x1017E8B8, 0x1017E9A0],
+	[0x101A65A4, 0x101A65B4],
+]
+
+[[unit]]
+name = "UnMem"
+source = "Core/Src/UnMem.cpp"
+swapped = true
+ranges = [
+	[0x10145020, 0x10145430],
+	[0x10170C20, 0x10170C60],
+	[0x10176734, 0x1017680C],
+	[0x1017E9A0, 0x1017EB70],
+	[0x101A65B4, 0x101A6628],
+	[0x101EFECC, 0x101EFED8],
+]
+
+[[unit]]
+name = "UnMisc"
+source = "Core/Src/UnMisc.cpp"
+swapped = true
+ranges = [
+	[0x10145430, 0x1014B1B0],
+	[0x10170C60, 0x10170FA0],
+	[0x1017680C, 0x10176AD4],
+	[0x1017EB70, 0x1017FC78],
+	[0x101A6628, 0x101A6ABC],
+	[0x101EFED8, 0x1023F4A8],
+]
+
+[[unit]]
+name = "UnName"
+source = "Core/Src/UnName.cpp"
+swapped = true
+ranges = [
+	[0x1014B1B0, 0x1014EB90],
+	[0x10170FA0, 0x10171050],
+	[0x10176AD4, 0x10176B84],
+	[0x1017FC78, 0x10180058],
+	[0x101A3650, 0x101A365C],
+	[0x101A6ABC, 0x101A7AA8],
+	[0x1023F4A8, 0x102441A0],
+]
+
+[[unit]]
+name = "UnObj"
+source = "Core/Src/UnObj.cpp"
+swapped = true
+ranges = [
+	[0x1014EB90, 0x10164700],
+	[0x10171050, 0x10172090],
+	[0x10176B84, 0x101780DC],
+	[0x10180058, 0x10184800],
+	[0x101A365C, 0x101A36F0],
+	[0x101A7AA8, 0x101AA5EC],
+	[0x102441A0, 0x1024D170],
+]
+
+[[unit]]
+name = "UnProp"
+source = "Core/Src/UnProp.cpp"
+swapped = true
+ranges = [
+	[0x10164700, 0x1016AA90],
+	[0x10172090, 0x10172380],
+	[0x101780DC, 0x101788C0],
+	[0x10184800, 0x10186218],
+	[0x101A36F0, 0x101A376C],
+	[0x101AA5EC, 0x101AAEB8],
+	[0x1024D170, 0x10251F48],
+]
+
+[[unit]]
+name = "UnVcWin32"
+source = "Core/Src/UnVcWin32.cpp"
+swapped = true
+ranges = [
+	[0x1016AA90, 0x1016DC54],
+	[0x10172380, 0x10173716],
+	[0x101788C0, 0x10178B70],
+	[0x10186218, 0x10188320],
+	[0x101A376C, 0x101A3880],
+	[0x101AAEB8, 0x101ABA20],
+	[0x10251F48, 0x10252F1C],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x1016DC54, 0x1016E200],
+	[0x10178B70, 0x10178E98],
+	[0x10188320, 0x101A2865],
+	[0x101A3000, 0x101A3104],
+	[0x101A3880, 0x101A3B90],
+	[0x101ABA20, 0x101ABA38],
+	[0x10252F1C, 0x10252F58],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10253000, 0x10253BCA],
+]

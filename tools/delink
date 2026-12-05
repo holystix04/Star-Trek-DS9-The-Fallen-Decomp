@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Delink a module's original binary into one COFF object per source file.
+
+    tools/delink Fire                 delink into ~/.cache/stds9/orig/Fire/<key>/
+    tools/delink Fire --force         redo it even if that directory is complete
+    tools/delink Fire --out DIR       also copy the objects to DIR (the build
+                                      does this; unchanged files are left alone)
+
+The key hashes everything the objects depend on: the binary, the module's
+config, these scripts and the pinned Ghidra and delinker. The objects are
+game bytes, so they only ever live in the cache.
+
+Steps:
+  1. check the binary's SHA-1 and that config/<Module>/module.toml accounts
+     for every byte of it;
+  2. import it into a fresh Ghidra program, split its memory blocks into the
+     section groups, seed code, analyse, make every .reloc entry an address
+     (an operand reference in code, a pointer in data), and name symbols: import address
+     slots "__imp_<symbol>", import thunks "<symbol>" (symbols are read from
+     the import libraries), exports by their decorated names, library code
+     and data by their own names (tools/stds9/libmap.py), plus
+     config/<Module>/symbols.txt;
+  3. export each object's ranges with the delinker;
+  4. post-process (tools/stds9/delinked.py) and cross-check every absolute
+     relocation against the binary's own .reloc table.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import coff, delinked, env, ghidra, hashes, idata, libmap, module, pe  # noqa: E402
+
+TOOLS = Path(__file__).resolve().parent
+ORIG = env.CACHE / "orig"
+KEEP_DELINKS = 12  # per module
+
+
+def log(msg: str) -> None:
+    print(f"delink: {msg}", flush=True)
+
+
+def import_symbols(mod: module.Module, img: pe.Image) -> dict[tuple[str, str], str]:
+    """(dll lowercased, import name) -> COFF symbol, from the libraries the
+    module links against."""
+    out: dict[tuple[str, str], str] = {}
+    for dep in mod.imports:
+        # Our import libraries are built with lib /def from the committed
+        # .def; lib keeps a decorated C++ name and puts '_' before others.
+        text = (env.CONFIG / dep / f"{dep}.def").read_text()
+        lib = next(l.split()[1] for l in text.splitlines() if l.startswith("LIBRARY"))
+        for line in text.splitlines():
+            if line.startswith("\t"):
+                name = line.split()[0]
+                out[(f"{lib}.dll".lower(), name)] = name if name.startswith("?") else "_" + name
+    for lib in mod.libs:
+        for m in coff.import_members(env.vc6_dir() / "LIB" / lib):
+            if m.name is not None:
+                out.setdefault((m.dll.lower(), m.name), m.symbol)
+    return out
+
+
+def ghidra_input(mod: module.Module, img: pe.Image) -> dict:
+    base = mod.base
+    syms = import_symbols(mod, img)
+    names: dict[int, str] = {}
+    iat: dict[int, str] = {}
+    missing = []
+    for imp in img.imports():
+        if imp.name is None and mod.frozen:
+            s = f"_{Path(imp.dll).stem}_ord{imp.ordinal}"
+            iat[base + imp.iat_rva] = s
+            names[base + imp.iat_rva] = "__imp_" + s
+            continue
+        if imp.name is None:
+            missing.append(f"{imp.dll} ordinal {imp.ordinal}")
+            continue
+        s = syms.get((imp.dll.lower(), imp.name))
+        if s is None and mod.frozen:
+            # No import library (Miles' mss32.dll): the name the compiler
+            # refers to it by, a decorated export name as it stands.
+            s = imp.name if imp.name.startswith("?") or re.fullmatch(r"_\w+@\d+", imp.name) else "_" + imp.name
+        if s is None:
+            missing.append(f"{imp.dll}!{imp.name}")
+            continue
+        iat[base + imp.iat_rva] = s
+        names[base + imp.iat_rva] = "__imp_" + s
+    if missing:
+        sys.exit("error: no import library symbol for: " + ", ".join(missing))
+
+    # Import thunks (jmp [slot]): in a normal layout they live in the library
+    # ranges and the linker makes them again from the import libraries; in a
+    # frozen one they are delinked with the rest of the code. Either way they
+    # take the import's name. A jmp [slot] counts as a thunk when it is one
+    # of a run of them or something calls it; elsewhere it is a tail jump.
+    text = img.section(".text")
+    tdata = img.read(text.va, text.vsize)
+    tbase = base + text.va
+    callees = set()
+    for i in range(len(tdata) - 5):
+        if tdata[i] in (0xE8, 0xE9):
+            callees.add(tbase + i + 5 + struct.unpack_from("<i", tdata, i + 1)[0])
+    for u in mod.units:
+        if u.kind == "object" and not mod.frozen:
+            continue
+        for s, e in u.ranges:
+            data = img.read(s - base, e - s)
+            for i in range(len(data) - 5):
+                if data[i:i + 2] != b"\xff\x25":
+                    continue
+                slot = struct.unpack_from("<I", data, i + 2)[0]
+                if slot not in iat:
+                    continue
+                if mod.frozen:
+                    run = any(data[j:j + 2] == b"\xff\x25" and struct.unpack_from("<I", data, j + 2)[0] in iat
+                              for j in (i - 6, i + 6) if 0 <= j <= len(data) - 6)
+                    if not run and s + i not in callees:
+                        continue
+                names[s + i] = iat[slot]
+
+    # The incremental jump table of a frozen layout: each stub keeps the
+    # export's name where there is one, otherwise ilt_<its address>; the targets
+    # are the functions themselves.
+    ilt: dict[int, int] = img.jump_table() if mod.frozen else {}
+    for stub in ilt:
+        names[stub] = f"ilt_{stub:08X}"
+
+    # Exports keep their decorated names. Identical-code folding can put
+    # several exports at one address: the first is the name Ghidra gives
+    # the address, and post-processing adds the others as aliases.
+    # In a frozen layout an exported function's entry is its jump-table
+    # stub: the function itself takes the name, so it pairs with ours when
+    # scored, and the stub stays ilt_<address>.
+    named_targets: set[int] = set()
+    for addr, syms in delinked.export_symbols(img).items():
+        target = ilt.get(addr)
+        if target is not None and target not in named_targets:
+            names[target] = syms[0]
+            named_targets.add(target)
+        else:
+            names[addr] = syms[0]
+
+    # Library code and data the objects use, and what the libraries expect
+    # the objects to define (operator delete, DllMain...), by their own names.
+    lib_ranges = [r for u in mod.units if u.kind == "library" for r in u.ranges]
+    if mod.frozen:
+        # A frozen layout delinks the libraries' code with the rest; the
+        # units without a source file are where to look for it.
+        lib_ranges += [r for u in mod.objects if not u.source for r in u.ranges]
+    text_lib = [(s, e) for s, e in lib_ranges
+                if img.section_of(s - base).characteristics & coff.SCN_MEM_EXECUTE]
+    lm = libmap.map_libraries(img, [env.vc6_dir() / "LIB" / lib for lib in mod.libs], text_lib) \
+        if text_lib else libmap.LibMap()
+    owned = [(s, e) for u in mod.objects for s, e in u.ranges]
+    # A library routine can have two names (__chkstk and __alloca_probe):
+    # the others become aliases, so our objects can use either.
+    aliases: dict[str, int] = {}
+    for name, addr in list(lm.defined.items()) + list(lm.symbols.items()):
+        if name.startswith("__imp_") or not any(s <= addr < e for s, e in lib_ranges + owned):
+            continue
+        if addr in names:
+            if names[addr] != name and name in lm.defined:
+                aliases[name] = addr
+            continue
+        names[addr] = name
+
+    for addr, name in mod.symbols.items():
+        names[addr] = name
+    if mod.frozen and mod.entry:
+        names[base + img.entry_rva] = mod.entry
+
+    # Code seeds: exports in code, and code addresses stored in data (vtables,
+    # function tables), so analysis reaches functions nothing calls directly.
+    owned = [(s, e) for u in mod.objects for s, e in u.ranges]
+
+    def in_objects(a: int) -> bool:
+        return any(s <= a < e for s, e in owned)
+
+    def is_code(a: int) -> bool:
+        sec = img.section_of(a - base)
+        return sec is not None and bool(sec.characteristics & coff.SCN_MEM_EXECUTE)
+
+    seeds = set(ilt) | set(ilt.values())
+    pointers = []
+    for e in img.exports()[1]:
+        if is_code(base + e.rva) and in_objects(base + e.rva):
+            seeds.add(base + e.rva)
+    # Functions named in symbols.txt: a library's code that nothing in the
+    # module calls (an incremental link keeps every member function) is
+    # otherwise merged into the function before it.
+    for addr in mod.symbols:
+        if is_code(addr) and in_objects(addr):
+            seeds.add(addr)
+    for r in img.base_relocs():
+        if not in_objects(base + r):
+            continue
+        # Every relocated dword is an address, whatever analysis made of it.
+        pointers.append(base + r)
+        if is_code(base + r):
+            continue
+        target = img.u32(r)
+        if is_code(target) and in_objects(target):
+            seeds.add(target)
+
+    # A name belongs to one address: a second import thunk for the same
+    # import, say, gets the address added.
+    seen_names: dict[str, int] = {}
+    for addr in sorted(names):
+        n = names[addr]
+        if n in seen_names and seen_names[n] != addr:
+            names[addr] = f"{n}${addr:08X}"
+        seen_names.setdefault(names[addr], addr)
+
+    return {
+        "blocks": [{"at": hex(g.start), "name": g.name, "execute": g.name in mod.code_in} for g in mod.groups],
+        "code_ranges": [[hex(s), hex(e - 1)] for s, e in owned],
+        "code": [hex(a) for a in sorted(seeds)],
+        "relocs": [hex(a) for a in pointers],
+        "symbols": [{"at": hex(a), "name": n} for a, n in sorted(names.items())],
+        "aliases": [{"at": hex(a), "name": n} for n, a in sorted(aliases.items())
+                    if names.get(a) != n and n not in names.values()],
+    }
+
+
+# The library modules the delinked objects depend on (the cache key covers
+# these, not every tool; see configure.py).
+DELINK_MODULES = ["coff", "delinked", "env", "ghidra", "hashes", "idata", "libmap", "linkorder",
+                  "module", "pe", "vc6qsort"]
+
+
+def cache_key(mod: module.Module, binary_sha1: str) -> str:
+    h = hashlib.sha256()
+    h.update(binary_sha1.encode())
+    h.update(mod.config_hash().encode())
+    for p in [TOOLS / "delink", *[TOOLS / "stds9" / f"{m}.py" for m in DELINK_MODULES],
+              *sorted((TOOLS / "ghidra_scripts").glob("*.java"))]:
+        h.update(p.read_bytes())
+    g = ghidra.config()
+    h.update(f"{g['ghidra']['version']} {g['delinker']['sha256']}".encode())
+    return h.hexdigest()[:16]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("module")
+    ap.add_argument("--force", action="store_true", help="delink again even if the cache is complete")
+    ap.add_argument("--out", type=Path, help="copy the objects here")
+    args = ap.parse_args()
+
+    mod = module.load(args.module)
+    binary = mod.binary_path()
+    expected = hashes.read_list(env.CONFIG / "game.sha1").get(mod.binary)
+    retail = env.game_config().get("retail_ds9", {})
+    if retail.get("file") == mod.binary:
+        expected = retail["sha1"]  # matched against the retail exe, not the patched install
+    actual = hashlib.sha1(binary.read_bytes()).hexdigest()
+    if expected != actual:
+        sys.exit(f"error: {binary} has SHA-1 {actual}, config/game.sha1 says {expected}")
+    img = pe.load(binary)
+    errors = mod.check(img)
+    if errors:
+        sys.exit("error: config/{}/module.toml:\n  {}".format(mod.name, "\n  ".join(errors)))
+
+    out = ORIG / mod.name / cache_key(mod, actual)
+    done = out / "complete"
+    if done.is_file() and not args.force:
+        log(f"{mod.name}: up to date in {out}")
+    else:
+        # Another worktree may be delinking the same config: work in a
+        # directory of our own, then take its place.
+        work = out.with_name(f"{out.name}.{os.getpid()}")
+        delink(mod, img, binary, work)
+        if done.is_file():
+            shutil.rmtree(work)
+        else:
+            shutil.rmtree(out, ignore_errors=True)
+            work.rename(out)
+        prune(out)
+    if args.out:
+        args.out.mkdir(parents=True, exist_ok=True)
+        for u in mod.linked:
+            src, dst = out / u.obj_name, args.out / u.obj_name
+            if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+                shutil.copyfile(src, dst)
+
+
+def prune(keep: Path) -> None:
+    """Drop delinks nothing has used for a while. The newest stay: other
+    worktrees, whose configs differ, share this cache and may be writing to it."""
+    def stamp(p: Path) -> float:
+        try:
+            return max(f.stat().st_mtime for f in [p, *p.iterdir()])
+        except FileNotFoundError:
+            return 0.0
+
+    others = sorted((p for p in keep.parent.iterdir() if p != keep and p.is_dir()), key=stamp, reverse=True)
+    for old in others[KEEP_DELINKS:]:
+        if time.time() - stamp(old) > 3600:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def delink(mod: module.Module, img: pe.Image, binary: Path, out: Path) -> None:
+    if out.exists():
+        shutil.rmtree(out)
+    raw = out / "raw"
+    raw.mkdir(parents=True)
+
+    inp = out / "ghidra-input.json"
+    inp.write_text(json.dumps(ghidra_input(mod, img), indent=1) + "\n")
+
+    script_args: list[str] = []
+    for u in mod.objects:
+        script_args += ["/object", str(raw / u.obj_name)]
+        for s, e in u.ranges:
+            script_args += ["/range", f"{s:#x}-{e - 1:#x}"]
+        script_args += ["/export"]
+
+    log(f"{mod.name}: importing and analysing {binary.name} (about half a minute)")
+    glog = out / "ghidra.log"
+    with open(glog, "w") as f:
+        r = ghidra.headless(mod.name, [
+            "-import", str(binary), "-overwrite",
+            "-preScript", "Stds9Config.java", str(inp), "pre",
+            "-postScript", "Stds9Config.java", str(inp), "post",
+            "-postScript", "Stds9Delink.java", *script_args,
+            "-scriptlog", str(out / "script.log"),
+        ], stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    for line in glog.read_text(errors="replace").splitlines():
+        if "STDS9" in line or "ERROR" in line or "Exception" in line:
+            print("  " + line.split("STDS9", 1)[-1].strip() if "STDS9" in line else "  " + line.strip())
+    if r.returncode != 0 or not all((raw / u.obj_name).is_file() for u in mod.objects):
+        sys.exit(f"error: Ghidra failed (status {r.returncode}); see {glog}")
+
+    problems = delinked.finish(mod, img, raw, out)
+    given = json.loads(inp.read_text())
+    slots = {int(x["at"], 16): x["name"] for x in given["symbols"] if x["name"].startswith("__imp_")}
+    for u in mod.units:
+        if u.kind == "imports":
+            (s, e), = u.ranges
+            coff.save(idata.build(img, s, e, slots), out / u.obj_name)
+        elif u.kind == "raw":
+            (s, e), = u.ranges
+            coff.save(idata.raw(img, s, e), out / u.obj_name)
+    if problems:
+        for p in problems:
+            log(f"  {p}")
+        sys.exit(f"error: {len(problems)} problem(s) in the delinked objects of {mod.name}")
+    (out / "complete").write_text("\n".join(u.obj_name for u in mod.linked) + "\n")
+    log(f"{mod.name}: {len(mod.objects)} objects in {out}")
+
+
+if __name__ == "__main__":
+    main()

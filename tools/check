@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Run the checks a pull request needs.
+
+    tools/check            build, scores, annotations, progress log
+    tools/check --smoke    ... and the smoke test with every relinked binary
+
+1. The build (ninja): every module relinks; tools/compare_image checks each
+   against the original (byte for byte while only original objects are
+   linked; export names and ordinals once source files are swapped in).
+   Linking with the module's .def is the header conformance check: every
+   exported decorated name must come out of our objects.
+   tools/check_image then looks for references into filler and exported
+   symbols that moved.
+   The release build (`ninja release`) then links every finished module
+   from our source alone and checks its exports and imports
+   (tools/check_release).
+2. Scores (tools/score): no function's score may drop below the scores
+   recorded for the merge base with master. A passing check on a clean
+   tree (no uncommitted changes to tracked files) records this commit's
+   scores in ~/.cache/stds9/scores/ for later comparisons.
+3. Address annotations (tools/check_annotations).
+4. The progress log is up to date (tools/progress --check).
+5. The generated headers are up to date (tools/gen_classes --check).
+6. With --smoke: the smoke test on every map, with all relinked binaries.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import annotations, env, module, score  # noqa: E402
+
+SCORES = env.CACHE / "scores"
+# The modules whose <Module>Classes.h tools/gen_classes writes.
+GENERATED = ["Editor", "Engine", "IpDrv"]
+
+
+def step(name: str) -> None:
+    print(f"check: {name}", flush=True)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=env.REPO, capture_output=True, text=True).stdout.strip()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--smoke", action="store_true", help="also run the smoke test")
+    args = ap.parse_args()
+    failures = []
+
+    step("build")
+    if subprocess.run(["ninja"], cwd=env.REPO).returncode != 0:
+        sys.exit("check: the build failed")
+
+    step("release build")
+    if subprocess.run(["ninja", "release"], cwd=env.REPO).returncode != 0:
+        failures.append("the release build failed (ninja release)")
+
+    modules = [module.load(p.parent.name) for p in sorted(env.CONFIG.glob("*/module.toml"))]
+    with_source = [m for m in modules if any(u.has_source() for u in m.units)]
+
+    step("dangling references")
+    if subprocess.run([sys.executable, str(env.REPO / "tools" / "check_image"),
+                       *(m.name for m in with_source)], cwd=env.REPO).returncode:
+        failures.append("the relinked images have dangling references (tools/check_image)")
+
+    step("scores")
+    current: dict[str, float] = {}
+    for m in with_source:
+        subprocess.run([sys.executable, str(env.REPO / "tools" / "score"), m.name], cwd=env.REPO, check=True)
+        scores = json.loads((score.score_dir(m) / "scores.json").read_text())
+        for unit, s in scores.items():
+            for f in s["functions"]:
+                current[f"{m.name}/{unit}/{f['name']}"] = f["match"]
+    base = git("merge-base", "HEAD", "origin/master") or git("merge-base", "HEAD", "master")
+    baseline_file = SCORES / f"{base}.json"
+    if baseline_file.is_file():
+        baseline = json.loads(baseline_file.read_text())
+        # A name that is gone was renamed (or moved to another unit) if the
+        # module has a new name that scores as well; each new name counts once.
+        fresh: dict[str, list[float]] = {}
+        for k, v in current.items():
+            if k not in baseline:
+                fresh.setdefault(k.split("/")[0], []).append(v)
+        renamed = 0
+        drops = []
+        for k, v in sorted(baseline.items(), key=lambda kv: -kv[1]):
+            if k in current:
+                if current[k] < v:
+                    drops.append((k, v, current[k]))
+                continue
+            if v == 0:
+                continue  # it matched nothing, so nothing is lost (a jump-table stub moved out of a unit, say)
+            candidates = sorted(x for x in fresh.get(k.split("/")[0], []) if x >= v)
+            if candidates:
+                fresh[k.split("/")[0]].remove(candidates[0])
+                renamed += 1
+            else:
+                drops.append((k, v, 0.0))
+        for k, was, now in drops:
+            failures.append(f"score dropped: {k}: {was:.2f}% -> {now:.2f}%")
+        print(f"  compared {len(current)} functions with {base[:10]}: {len(drops)} dropped, {renamed} renamed")
+    else:
+        print(f"  no scores recorded for the merge base {base[:10]} (tools/check records them when "
+              "it passes there); nothing to compare")
+
+    step("address annotations")
+    for m in with_source:
+        failures += annotations.check(m)
+
+    step("progress log")
+    r = subprocess.run([sys.executable, str(env.REPO / "tools" / "progress"), "--check"], cwd=env.REPO)
+    if r.returncode != 0:
+        failures.append("progress/PROGRESS.md is out of date (run tools/progress)")
+
+    step("generated headers")
+    for m in GENERATED:
+        if subprocess.run([sys.executable, str(env.REPO / "tools" / "gen_classes"), m, "--check"],
+                          cwd=env.REPO).returncode:
+            failures.append(f"src/{m}/Inc/{m}Classes.h is stale (run tools/gen_classes {m})")
+
+    if args.smoke:
+        step("smoke test")
+        overlay = env.REPO / "build" / "overlay"
+        if overlay.exists():
+            shutil.rmtree(overlay)
+        overlay.mkdir(parents=True)
+        for m in modules:
+            shutil.copy2(env.REPO / "build" / m.name / Path(m.binary).name, overlay)
+        tools = env.REPO / "tools"
+        if subprocess.run([str(tools / "make_test_copy"), "--overlay", str(overlay)]).returncode or \
+                subprocess.run([str(tools / "smoke_test")]).returncode:
+            failures.append("the smoke test failed")
+
+    for f in failures:
+        print(f"check: FAILED: {f}")
+    if failures:
+        sys.exit(1)
+    if git("status", "--porcelain", "--untracked-files=no"):
+        # The scores are not HEAD's; recorded under its id they would become
+        # a wrong baseline for every branch based on it.
+        print("check: scores not recorded (uncommitted changes)")
+    else:
+        SCORES.mkdir(parents=True, exist_ok=True)
+        (SCORES / f"{git('rev-parse', 'HEAD')}.json").write_text(json.dumps(current, indent=0, sort_keys=True))
+    print("check: ok")
+
+
+if __name__ == "__main__":
+    main()

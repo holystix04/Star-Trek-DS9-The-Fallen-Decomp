@@ -1,0 +1,97 @@
+# GlideDrv.dll: the 3dfx Glide 2 render device. An incremental link, rebuilt
+# in the frozen layout: all code and data delinked as they
+# stand, the import tables as their own object, and the header fields a
+# normal link writes differently set by tools/fixheader. Drafted by
+# tools/survey --frozen.
+#
+# One source file, UnGlide.cpp (the path its assertions record). The jump
+# table and the C runtime (with the import thunks and the export directory)
+# are units of their own. The image's sections are split into groups so the
+# linker puts each object's pieces back in place.
+
+[module]
+name = "GlideDrv"
+binary = "system/GlideDrv.dll"
+base = 0x10700000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x10709CFF
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine", "Render"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# Epic's driver flags, 8-bit.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2",
+          "/DNDEBUG", "/D_WINDOWS", "/DWIN32", "/DThisPackage=GlideDrv"]
+includes = ["Core/Inc", "Engine/Inc", "Render/Inc", "C3D/src", "GlideDrv/Inc"]
+# tools/check_headers: everything that declares exported names.
+headers = ["UnGlide.h"]
+groups = [
+	[".text$a",  0x10701000],  # incremental jump table
+	[".text$b",  0x10701380],  # UnGlide's code
+	[".text$c",  0x1070963C],  # import thunks, C runtime stubs
+	[".text$p",  0x10709DC6],  # the linker's padding after the code: the unit's room to grow
+	[".text$x",  0x1070AEF0],  # exception-handling funclets
+	[".rdata$a", 0x1070D000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x1070D980],  # C runtime
+	[".rdata$c", 0x1070D9A4],  # UnGlide's padding
+	[".rdata$d", 0x1070DAD0],  # RTTI of type_info
+	[".rdata$x", 0x1070DC28],  # exception-handling tables
+	[".rdata$z", 0x1070EC30],  # export directory
+	[".CRT$XCA", 0x10711000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x10711104],  # static initialisers
+	[".CRT$XCZ", 0x10711110],  # C runtime: the other initialiser tables
+	[".data$a",  0x10711520],
+	[".data$b",  0x10711CA0],  # RTTI of type_info
+	[".bss$a",   0x10711CB8],
+	[".bss$b",   0x10721CD4],  # C runtime
+	[".idata",   0x10722000],
+]
+
+[header]
+pe_offset = 0xd0
+reloc_vsize = 0xf37
+rich = [[0xe, 7299, 2], [0xa, 8447, 4], [0x1, 0, 159], [0x0, 0, 58], [0xb, 8447, 3], [0x4, 8447, 9]]
+directories = { export = [0xec30, 0x148f], import = [0x22000, 0x78], iat = [0x22550, 0x4d8] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10701000, 0x10701380],
+]
+
+[[unit]]
+name = "UnGlide"
+source = "GlideDrv/Src/UnGlide.cpp"
+swapped = true
+ranges = [
+	[0x10701380, 0x1070963C],
+	[0x10709DC6, 0x1070AEF0],
+	[0x1070AEF0, 0x1070C210],
+	[0x1070D000, 0x1070D980],
+	[0x1070D9A4, 0x1070DAD0],
+	[0x1070DC28, 0x1070EC30],
+	[0x10711104, 0x10711110],
+	[0x10711520, 0x10711CA0],
+	[0x10711CB8, 0x10721CD4],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x1070963C, 0x10709DC6],
+	[0x1070D980, 0x1070D9A4],
+	[0x1070DAD0, 0x1070DC28],
+	[0x1070EC30, 0x107100BF],
+	[0x10711000, 0x10711104],
+	[0x10711110, 0x10711520],
+	[0x10711CA0, 0x10711CB8],
+	[0x10721CD4, 0x10721D04],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x10722000, 0x10724A57],
+]

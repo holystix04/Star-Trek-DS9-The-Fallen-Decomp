@@ -1,0 +1,10 @@
+# The DirectX 7 SDK files the build needs: the headers D3DDrv is
+# compiled against (VC6 only ships DirectX 5's), and dxguid.lib, which
+# defines IID_IDirectDraw7 for DS9.exe's release link. No pinned download is
+# known, so tools/setup_directx takes them from an SDK on disk (--from DIR)
+# and checks them against `sha256_list`. They go into ~/.cache/stds9/directx7/ (Inc/, Lib/)
+# and are never committed.
+
+[directx7]
+description = "DirectX 7 SDK: ddraw.h and d3d.h with the headers it includes, and dxguid.lib"
+sha256_list = "directx7.sha256"

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Make an import library for a third-party DLL a module imports from, such
+as Miles.dll's mss32.dll, for the release build (`ninja release`).
+
+    tools/stub_implib Miles mss32.dll build/release/lib/mss32.lib
+
+The toolchain has no import library for it, and `lib /def` can't make one
+for names like `_AIL_quick_play@8`: it either adds a second underscore to
+the symbol or drops the first from the imported name. So the functions the
+original binary imports from the DLL (its import table names them) become
+empty __stdcall stubs, exported from a stub DLL of the same name; linking
+that writes an import library that imports each name exactly. The stub DLL
+itself is thrown away. A plain name without decoration (MeTaLDrv.dll's
+`mtlOpen` from metal.dll) is a __cdecl function, and gets a __cdecl stub.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env, module, pe  # noqa: E402
+
+
+def stub(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z]\w*", name):
+        # The linker exports a __cdecl function under its name without the
+        # leading underscore, so the stub's export is the imported name.
+        return f"__declspec(dllexport) void __cdecl {name}(void) {{}}\n"
+    m = re.fullmatch(r"_([A-Za-z_]\w*)@(\d+)", name)
+    if not m or int(m[2]) % 4:
+        sys.exit(f"stub_implib: {name}: only __stdcall (_name@bytes) and plain __cdecl names are supported")
+    params = ", ".join(f"int a{i}" for i in range(int(m[2]) // 4)) or "void"
+    return f"__declspec(dllexport) void __stdcall {m[1]}({params}) {{}}\n"
+
+
+def main() -> None:
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    mod = module.load(sys.argv[1])
+    dll, out = sys.argv[2], Path(sys.argv[3])
+    names = sorted({i.name for i in pe.load(mod.binary_path()).imports() if i.dll.lower() == dll.lower()})
+    if not names or None in names:
+        sys.exit(f"stub_implib: {mod.binary} imports nothing (or by ordinal) from {dll}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    env.start_wineserver()
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        work = Path(tmp)
+        (work / "stub.c").write_text("".join(stub(n) for n in names))
+        steps = [("cl.exe", ["/nologo", "/c", "/O1", f"/Fo{env.to_windows(work / 'stub.obj')}",
+                             env.to_windows(work / "stub.c")]),
+                 ("link.exe", ["/nologo", "/DLL", "/NOENTRY", "/NODEFAULTLIB", "/MACHINE:I386",
+                               f"/OUT:{env.to_windows(work / dll)}", f"/IMPLIB:{env.to_windows(out)}",
+                               env.to_windows(work / "stub.obj")])]
+        for tool, args in steps:
+            r = env.run_vc6(tool, args, capture_output=True, text=True)
+            if r.returncode:
+                sys.stdout.write(r.stdout + r.stderr)
+                sys.exit(f"stub_implib: {tool} failed")
+    out.with_suffix(".exp").unlink(missing_ok=True)
+    print(f"stub_implib: {out} ({len(names)} functions from {dll})")
+
+
+if __name__ == "__main__":
+    main()

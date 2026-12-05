@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Compile or assemble one of a module's source files.
+
+    tools/compile Fire src/Fire/Src/UnFractal.cpp build/Fire/src/UnFractal.obj
+
+C++ goes through VC6's cl.exe with the module's `cflags` and `includes`
+(config/<Module>/module.toml), from the path the original build used
+(`source_root`); assembly through the pinned JWasm
+(tools/setup_tools), with the source's own directory on the include path.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env, module  # noqa: E402
+
+
+def main() -> None:
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    mod = module.load(sys.argv[1])
+    src, out = Path(sys.argv[2]), Path(sys.argv[3])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if src.suffix.lower() == ".asm":
+        err = out.with_suffix(".err")
+        # Assembled from src/, as before the move: JWasm names the object's
+        # .file symbol after the path it is given.
+        rel = src.resolve().relative_to(env.SRC)
+        r = subprocess.run([str(env.tool("jwasm")), "-q", "-coff", "-Cp", f"-I{rel.parent}",
+                            f"-Fo{out.resolve()}", f"-Fw{err.resolve()}", str(rel)],
+                           cwd=env.SRC, capture_output=True, text=True)
+        sys.stdout.write(r.stdout)
+        err.unlink(missing_ok=True)
+        if r.returncode:
+            out.unlink(missing_ok=True)
+        sys.exit(r.returncode)
+    env.start_wineserver()
+    # Compile from the tree as the original build saw it (`source_root`,
+    # e.g. D:\Unreal_Src338, or a library's, e.g. D:\C3D): __FILE__ in
+    # asserts and guards keeps that path.
+    cs = module.compile_settings(mod, mod.unit_for_source(src))
+    drive, top = cs.source_root.split("\\", 1)
+    engine_top = mod.source_root.split("\\", 1)[1]
+    rel = src.resolve().relative_to(cs.tree_dir)
+    win_src = "\\".join([cs.source_root, *rel.parts])
+    cwd = "\\" + "\\".join([top, *rel.parent.parts])
+    incs = [module.include_flag(i, engine_top) for i in cs.includes]
+    cflags = cs.cflags
+    unit = mod.unit_for_source(src)
+    if unit is not None and not unit.pch:
+        # Built without a precompiled header (`pch = false`): an automatic
+        # one, too, changes which inline functions the object holds and the
+        # order they are compiled in.
+        cflags = [c for c in cflags if c != "/YX"]
+    args = ["/nologo", "/c", *cflags, *incs,
+            f"/Fo{env.to_windows(out.resolve())}", win_src]
+    mode = mod.pch_mode(mod.unit_for_source(src))
+    if mode:
+        # The project's precompiled header: one file creates it, the others
+        # read it. It also decides which inline functions of exported classes
+        # an object holds (only the creating file emits them all).
+        args[-1:-1] = [f'/Y{"c" if mode == "create" else "u"}{mod.pch_header}',
+                       f"/Fp{env.to_windows(mod.pch_path())}"]
+    pch = out.resolve().with_suffix(".pch")
+    if "/YX" in cflags:
+        # The automatic precompiled header goes next to the object, not into
+        # the source tree.
+        args.insert(-1, f"/Fp{env.to_windows(pch)}")
+
+    def stamp() -> int | None:
+        return pch.stat().st_mtime_ns if pch.exists() else None
+
+    cl = env.to_windows(env.vc6_dir() / "BIN" / "cl.exe")
+    with env.source_tree_lock():
+        env.map_source_tree(drive, engine_top)
+        if top != engine_top:  # a library's tree, beside the engine's
+            env.map_source_tree(drive, top, cs.tree_dir)
+        for _ in range(2):
+            before = stamp()
+            r = subprocess.run([env.require("wine"), "cmd", "/c", f"{drive} && cd {cwd} && {cl} {' '.join(args)}"],
+                               env=env.wine_env(), capture_output=True, text=True)
+            # The compile that writes the precompiled header can generate
+            # different code (inlining, block order) from one that reads it.
+            # The original's files were compiled against a project-wide header
+            # another file had already written, so compile again to read it.
+            if r.returncode or "/YX" not in cflags or stamp() == before:
+                break
+    # cl echoes the file name; keep only diagnostics.
+    lines = [l for l in r.stdout.splitlines() if l.strip() and l.strip() != src.name]
+    sys.stdout.write("".join(l + "\n" for l in lines) + r.stderr)
+    if r.returncode:
+        out.unlink(missing_ok=True)
+    sys.exit(r.returncode)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1016 @@
+#!/usr/bin/env python3
+"""Run a function of the original image and ours side by side, emulated.
+
+    tools/equiv Engine '<decorated name>'|0x<address> [...]
+    tools/equiv Engine --unit UnFoo          every function of a unit that does not match
+
+For functions marked NONMATCHING: identical behaviour is a requirement, and
+reading the code has missed real differences. The module must be linked with
+the function's unit swapped in (and scored, for --unit).
+
+Both images are mapped at their base in Unicorn. All other memory is made up
+when first touched, from a hash of the seed and the address, alike on both
+sides, so any graph of objects exists. A call that leaves the function is a
+stub: it is recorded with its arguments, returns a made-up value and fills
+typed out-parameters. Template, inline and small local callees are stepped
+into, so that expanding one or calling it makes no difference (--step-unit:
+every callee of the unit). Compared: the outside calls and their arguments,
+the return value, and every byte of memory outside the stack, with x87
+precision at 24 and at 53 bits.
+
+Random memory reaches few branches, so more cases are made by changing what
+was read, or returned by a call, just before a branch that only ever went one
+way (--guide: how many tries). The report gives the share of the original's
+basic blocks reached: what isn't reached isn't tested (--uncovered lists it).
+--mutate N breaks the original in N small ways and counts how many the runs
+notice.
+
+A difference can be the tester's own: stale stack memory where a stub wrote
+nothing, or a virtual call whose argument count it guessed wrong. Look at it
+with --only <seed> --trace 1.
+"""
+
+
+import argparse
+import bisect
+import json
+import os
+import random
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env, module, pe  # noqa: E402
+
+VENV = env.CACHE / "venv" / "bin" / "python"
+try:
+    import unicorn  # noqa: F401
+except ImportError:
+    if not VENV.is_file() or Path(sys.executable).parent == VENV.parent:
+        sys.exit("error: the emulator is missing: run tools/setup_tools")
+    os.execv(VENV, [str(VENV), *sys.argv])
+import capstone
+import numpy as np
+from capstone import x86 as csx
+from unicorn import *
+from unicorn.x86_const import *
+
+STACK, STACKSZ = 0x00700000, 0x40000
+SP0 = STACK + STACKSZ - 0x4000
+SENT = 0xFFF00010            # sentinel return address (never mapped executable)
+IMPORT = 0xE0000000          # import function stubs
+STUBS = 0xE8000000           # in-image function stubs
+HEAP, HEAPSZ = 0x20000000, 0x00800000
+M32 = 0xFFFFFFFF
+SCR = 0x00600000
+SIZES = {'FVector': 12, 'FRotator': 12, 'FCoords': 48, 'FPlane': 16, 'FName': 4, 'FString': 12, 'FColor': 4, 'FBox': 28,
+         'FSphere': 16, 'FScale': 20, 'FGuid': 16, 'FPointRegion': 12, 'FModelCoords': 96, 'FURL': 0x44, 'C3DVECT3': 12,
+         'C3DQUAT': 16, 'C3DTRMATRIX': 52, 'C3DSTRING': 8, 'C3DVECT2': 8, 'FTextureInfo': 0, 'FCheckResult': 0}
+
+cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32); cs.detail = True
+cs.skipdata = True
+
+
+# Small functions of Core the compiler expands in one place and calls in
+# another. Running them here makes no difference of that.
+def vec_read(c, at): return [np.float32(struct.unpack('<f', c.u.mem_read(at + 4 * i, 4))[0]) for i in range(3)]
+def vec_write(c, at, v):
+    for i in range(3): c.w32(at + 4 * i, v[i] if isinstance(v[i], int) else struct.unpack('<I', struct.pack('<f', v[i]))[0])
+def vec_ctor(c, this, arg): vec_write(c, this, [arg(0), arg(1), arg(2)]); return 12, this
+def vec_add(c, this, arg):
+    vec_write(c, arg(0), [x + y for x, y in zip(vec_read(c, this), vec_read(c, arg(1)))]); return 8, arg(0)
+def vec_sub(c, this, arg):
+    vec_write(c, arg(0), [x - y for x, y in zip(vec_read(c, this), vec_read(c, arg(1)))]); return 8, arg(0)
+def vec_iadd(c, this, arg):
+    v = [x + y for x, y in zip(vec_read(c, this), vec_read(c, arg(1)))]
+    vec_write(c, this, v); vec_write(c, arg(0), v); return 8, arg(0)
+def vec_ne(c, this, arg): return 4, int(any(x != y for x, y in zip(vec_read(c, this), vec_read(c, arg(0)))))
+MODEL = {'??0FVector@@QAE@MMM@Z': vec_ctor, '??HFVector@@QBE?AV0@ABV0@@Z': vec_add, '??GFVector@@QBE?AV0@ABV0@@Z': vec_sub,
+         '??YFVector@@QAE?AV0@ABV0@@Z': vec_iadd, '??9FVector@@QBEHABV0@@Z': vec_ne}
+
+def h32(*a):
+    x = 0x9E3779B9
+    for v in a:
+        x ^= v & M32
+        x = (x * 0x01000193) & M32
+        x ^= x >> 15
+        x = (x * 0x85EBCA6B) & M32
+        x ^= x >> 13
+    x = (x * 0xC2B2AE35) & M32
+    return x ^ (x >> 16)
+
+def nph(*a):
+    x = np.uint64(0x9E3779B9)
+    m = np.uint64(M32)
+    for v in a:
+        x = (x ^ (np.uint64(v) if isinstance(v, int) else v)) & m
+        x = (x * np.uint64(0x01000193)) & m
+        x = x ^ (x >> np.uint64(15))
+        x = (x * np.uint64(0x85EBCA6B)) & m
+        x = x ^ (x >> np.uint64(13))
+    x = (x * np.uint64(0xC2B2AE35)) & m
+    return x ^ (x >> np.uint64(16))
+
+class Gen:
+    """Made-up dwords."""
+    def __init__(self, seed):
+        self.seed = seed
+        r = random.Random(seed)
+        self.wp = r.choice((30, 45, 60, 70)); self.wi = r.choice((10, 25, 40)); self.wf = r.choice((5, 15, 30)); self.wz = r.choice((5, 10, 25))
+        self.imax = r.choice((1, 2, 4, 8, 40))
+        self.fscale = r.choice((1.0, 10.0, 300.0, 5000.0))
+    def dword(self, *key):
+        h = h32(self.seed, *key); v = h32(h, 77)
+        t = self.wp + self.wi + self.wf + self.wz
+        k = h % t
+        if k < self.wp: return HEAP + ((v % HEAPSZ) & ~0xFF)
+        k -= self.wp
+        if k < self.wi:
+            n = v % (self.imax + 1)
+            return (-n) & M32 if (v >> 24) < 1 else n
+        k -= self.wi
+        if k < self.wf: return self.flt(v)
+        return 0 if (v & 7) else 0x3F800000
+    def flt(self, v):
+        c = v % 16
+        if c == 0: f = 0.0
+        elif c == 1: f = 1.0
+        elif c == 2: f = -1.0
+        else: f = ((v >> 4) / float(1 << 28) - 0.5) * 2 * (self.fscale if c > 6 else 1.0)
+        return struct.unpack('<I', struct.pack('<f', f))[0]
+    def page(self, addr, n=1024):
+        a = (addr + 4 * np.arange(n, dtype=np.uint64)) & M32
+        h = nph(self.seed, a); v = nph(h, 77)
+        k = h % (self.wp + self.wi + self.wf + self.wz)
+        ptr = HEAP + ((v % HEAPSZ) & 0xFFFFFF00)
+        i = v % (self.imax + 1); i = np.where((v >> 24) < 1, (0 - i.astype(np.int64)) & M32, i).astype(np.uint64)
+        c = v % 16
+        f = ((v >> 4) / float(1 << 28) - 0.5) * 2 * np.where(c > 6, self.fscale, 1.0)
+        f = np.where(c == 0, 0.0, np.where(c == 1, 1.0, np.where(c == 2, -1.0, f)))
+        fb = f.astype(np.float32).view(np.uint32).astype(np.uint64)
+        z = np.where(v & 7, 0, 0x3F800000).astype(np.uint64)
+        w = np.where(k < self.wp, ptr, np.where(k < self.wp + self.wi, i, np.where(k < self.wp + self.wi + self.wf, fb, z)))
+        return w.astype('<u4').tobytes()
+
+def undname(names):
+    out = subprocess.run(['llvm-undname'], input='\n'.join(names) + '\n', capture_output=True, text=True).stdout
+    d = {}
+    for b in out.split('\n\n'):
+        ls = [l for l in b.strip().split('\n') if l]
+        if len(ls) >= 2: d[ls[0]] = ls[1]
+    return d
+
+def split_params(s):
+    out, dep, cur = [], 0, ''
+    for c in s:
+        if c in '(<': dep += 1
+        if c in ')>': dep -= 1
+        if c == ',' and dep == 0: out.append(cur.strip()); cur = ''
+        else: cur += c
+    if cur.strip() and cur.strip() != 'void': out.append(cur.strip())
+    return out
+
+class Sig:
+    def __init__(self, dem):
+        self.dem = dem
+        m = re.match(r'(?:\w+: )?(?:static )?(?:virtual )?(.*?)\s*(__thiscall|__cdecl|__stdcall|__fastcall)\s+(.*)$', dem or '')
+        self.known = bool(m)
+        if not m:
+            self.ret, self.cc, self.params = None, None, []; self.this = False; self.cls = None; return
+        self.ret, self.cc, rest = m[1].strip(), m[2], m[3]
+        self.this = self.cc == '__thiscall'
+        # last top-level parenthesis group is the parameter list
+        rest = re.sub(r'\s*const\s*$', '', rest)
+        dep = 0
+        for i in range(len(rest) - 1, -1, -1):
+            if rest[i] == ')': dep += 1
+            if rest[i] == '(':
+                dep -= 1
+                if dep == 0: break
+        self.params = split_params(rest[i + 1:-1]); q = rest[:i]
+        self.cls = q.rsplit('::', 1)[0] if '::' in q else None
+        self.ctor = bool(self.cls) and q.rsplit('::', 1)[1].lstrip('~') == self.cls.split('::')[-1]
+        self.varargs = '...' in self.params
+        self.params = [p for p in self.params if p != '...']
+        self.hidden = bool(re.match(r'(class|struct) [\w:<>,\* ]+$', self.ret)) and not self.ret.endswith(('*', '&'))
+    @staticmethod
+    def base(t):
+        m = re.match(r'(?:const )?(?:class|struct) ([\w:]+)', t); return m[1] if m else None
+    def psize(self, t):
+        if t.endswith(('*', '&')) or '(' in t: return 4
+        if t in ('double', '__int64', 'unsigned __int64'): return 8
+        b = self.base(t)
+        if b: return SIZES.get(b, 4) or 4
+        return 4
+    def isfloat(self): return self.ret in ('float', 'double')
+
+class Img:
+    def __init__(self, path, mod, new):
+        self.img = pe.load(path); self.base = self.img.image_base; self.new = new
+        self.jump = self.img.jump_table()
+        self.text = self.img.section('.text')
+        self.tlo, self.thi = self.base + self.text.va, self.base + self.text.va + self.text.vsize
+        self.end = self.base + max(s.va + max(s.vsize, s.raw_size) for s in self.img.sections)
+        self.imports = {}
+        for i in self.img.imports(): self.imports[self.base + i.iat_rva] = i.name or f'ord{i.ordinal}'
+        self.names = {}  # addr -> name
+        self.byname = {}
+    def add(self, a, n):
+        self.names.setdefault(a, n); self.byname.setdefault(n, a)
+
+class Ctx:
+    def __init__(self, modname):
+        self.mod = mod = module.load(modname)
+        self.o = Img(mod.binary_path(), mod, False)
+        self.n = Img(env.REPO / 'build' / modname / os.path.basename(mod.binary), mod, True)
+        o = self.o
+        for a, nm in mod.symbols.items(): o.add(a, nm)
+        for e in o.img.exports()[1]:
+            if e.name:
+                a = o.base + e.rva; a2 = o.jump.get(a, a); o.add(a2, e.name)
+        mp = (env.REPO / 'build' / modname / os.path.basename(mod.binary)).with_suffix('.map')
+        for line in open(mp, errors='replace'):
+            m = re.match(r'^ [0-9a-f]{4}:[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{8})\s', line)
+            if m and not m[1].startswith('ilt_'):
+                self.n.add(int(m[2], 16), re.sub(r'\$[0-9a-fA-F]{8}$', '', m[1]))
+        # prefer decorated names in the new image at each address
+        for line in open(mp, errors='replace'):
+            m = re.match(r'^ [0-9a-f]{4}:[0-9a-f]{8}\s+(\?\S+)\s+([0-9a-f]{8})\s', line)
+            if m: self.n.names[int(m[2], 16)] = re.sub(r'\$[0-9a-fA-F]{8}$', '', m[1])
+        self.units = [(a, b, u.name) for u in mod.units for a, b in u.ranges]; self.units.sort()
+        self.dem = undname(sorted(set(o.names.values()) | set(self.n.names.values()) | set(o.imports.values())))
+        self.sigs = {}
+        self.ret_n_cache = {}
+        self.dis_cache = {}
+        self.core = {}
+        for dll in ('Core', 'Engine'):
+            if dll == modname: continue
+            try:
+                im = pe.load(env.original(f'system/{dll}.dll'))
+                jt = im.jump_table()
+                self.core[dll] = (im, {e.name: jt.get(im.image_base + e.rva, im.image_base + e.rva) for e in im.exports()[1] if e.name})
+            except Exception: pass
+        self.vfn = {}
+        src = [u.name for u in mod.units if u.source]
+        self.first_unit = src[0] if src else None
+        self.inline_unit = os.path.basename(mod.pch_source).rsplit('.', 1)[0] if mod.pch_source else self.first_unit
+        self.snap = {}
+        self.ucs = {}
+        self.patch = None
+        self.step_unit = False
+        self.guided = False
+    def unit_at(self, a):
+        i = bisect.bisect_right(self.units, (a, M32, '')) - 1
+        if i >= 0 and self.units[i][0] <= a < self.units[i][1]: return self.units[i][2]
+    def sig(self, name):
+        if name not in self.sigs: self.sigs[name] = Sig(self.dem.get(name))
+        return self.sigs[name]
+    def ret_n(self, img, addr):
+        """bytes the callee pops (first ret found by linear sweep following code)"""
+        k = (id(img), addr)
+        if k in self.ret_n_cache: return self.ret_n_cache[k]
+        n = None; a = addr; seen = 0
+        while seen < 0x8000:
+            code = img.read(a - img.image_base, 0x400)
+            done = False; last = a
+            for ins in cs.disasm(code, a):
+                last = ins.address + ins.size
+                if ins.mnemonic == 'ret':
+                    n = int(ins.op_str, 16) if ins.op_str else 0; done = True; break
+                if ins.mnemonic == 'jmp' and ins.address == addr and ins.op_str.startswith('0x'):
+                    n = self.ret_n(img, int(ins.op_str, 16)); done = True; break
+                if ins.mnemonic == 'int3': done = True; break
+            if done: break
+            seen += 0x400; a = max(last, a + 1)
+        self.ret_n_cache[k] = n if n is not None else 0
+        return self.ret_n_cache[k]
+    def import_pop(self, name):
+        for dll, (im, ex) in self.core.items():
+            if name in ex: return self.ret_n(im, ex[name])
+        if m := re.fullmatch(r'_\w+@(\d+)', name):  # a C __stdcall name (mss32.dll's) carries its argument bytes
+            return int(m[1])
+        s = self.sig(name)
+        if s.known and s.cc in ('__thiscall', '__stdcall'): return sum(s.psize(p) for p in s.params) + (4 if s.hidden else 0)
+        return 0
+    def steppable(self, name, oaddr, tested_unit, tested_addr):
+        """Whether calls to the function are stepped into (inline-able) rather than stubbed."""
+        if oaddr == tested_addr: return True
+        if name is None or name.startswith(('FUN_', 'thunk_', 'LAB_', '__')) and not name.startswith('__imp'): return True
+        u = self.unit_at(oaddr)
+        if u in ('crt',): return True
+        if '?$' in name: return True
+        if name.startswith('??_G') or name.startswith('??_E'): return True
+        if u == tested_unit:
+            if self.step_unit: return True
+            return self.fsize(self.o, oaddr) < 0x140
+        if u == self.inline_unit or u == self.first_unit:
+            # exported inline members live in the first object / the pch creator
+            return self.fsize(self.o, oaddr) < 0x400
+        return False
+    def fsize(self, im, a):
+        c = im.__dict__.setdefault('_fsize', {})
+        if a not in c: c[a] = self.fsize0(im, a)
+        return c[a]
+    def fsize0(self, im, a):
+        names = getattr(im, '_sorted', None)
+        if names is None:
+            starts = {x for x in im.names if im.tlo <= x < im.thi} | set(im.jump.values())
+            names = im._sorted = sorted(starts)
+        i = bisect.bisect_right(names, a); e = names[i] if i < len(names) else im.thi
+        try:
+            code = im.img.read(a - im.base, e - a)
+        except ValueError:  # outside the image
+            return 0
+        e = a + len(code.rstrip(b'\xcc\x90'))
+        return e - a
+    def disasm(self, im, a):
+        k = (im.new, a)
+        if k not in self.dis_cache:
+            n = self.fsize(im, a)
+            self.dis_cache[k] = list(cs.disasm(im.img.read(a - im.base, n), a))
+        return self.dis_cache[k]
+    def func_start(self, im, a):
+        self.fsize(im, a)
+        i = bisect.bisect_right(im._sorted, a) - 1
+        return im._sorted[i] if i >= 0 else a
+
+TERMINAL = ('?appFailAssert', '?appError', '?appUnwindf', '_CxxThrowException', '?appThrowf', '?appRequestExit')
+X87USE = ('fst', 'fstp', 'fcomp', 'fcom', 'fmul', 'fadd', 'fsub', 'fdiv', 'fchs', 'fabs', 'fmulp', 'faddp', 'fsubp', 'fsubr', 'fdivr', 'fdivp', 'fcompp', 'fsubrp', 'fdivrp', 'fist', 'fistp', 'fsqrt', 'ftst', 'fiadd', 'fimul', 'fisub', 'fidiv', 'fxch')
+
+class Stop(Exception): pass
+
+class Run:
+    def __init__(self, ctx, im, fn_o, fn, name, seed, limit, cw, vpop, ov=None, ovr=None):
+        self.ov, self.ovr = ov or {}, ovr or {}; self.reads = []; self.exit = {}; self.prev = None
+        self.c, self.im, self.fn_o, self.fn, self.name = ctx, im, fn_o, fn, name
+        self.seed, self.limit, self.cw, self.vpop = seed, limit, cw, vpop
+        self.g = Gen(seed); self.tr = []; self.pages = {}; self.status = None; self.blocks = set()
+        self.vsites = {}
+        self.ncall = 0
+        size = (im.end - im.base + 0xFFFF) & ~0xFFFF
+        key = (im.new, fn_o)
+        if ctx.snap.get(im.new, (None,))[0] != key:
+            buf = bytearray(size)
+            for s in im.img.sections:
+                if s.name == '.reloc': continue
+                d = im.img.read(s.va, min(s.vsize, s.raw_size) or s.raw_size)
+                buf[s.va:s.va + len(d)] = d
+            impat = {}
+            for i, (slot, nm) in enumerate(sorted(im.imports.items(), key=lambda x: x[1])):
+                a = IMPORT + i * 16
+                if self.is_data(nm): a = 0x30000000 + (h32(*nm.encode()) % 0x400000 & ~0xFFF)
+                else: impat[a] = nm
+                struct.pack_into('<I', buf, slot - im.base, a)
+            # stubs for functions not stepped into
+            stubat = {}
+            unit = ctx.unit_at(fn_o)
+            for a, nm in im.names.items():
+                if not im.tlo <= a < im.thi or a == fn: continue
+                oa = ctx.o.byname.get(nm, a)
+                if ctx.steppable(nm, oa, unit, fn_o): continue
+                if ctx.fsize(im, a) < 5: continue
+                st = STUBS + len(stubat) * 16
+                stubat[st] = (nm, a)
+                struct.pack_into('<BI', buf, a - im.base, 0xE9, (st - a - 5) & M32)
+            # The time stamp counter differs from run to run: without it the
+            # registers keep what the code cleared them to.
+            for x in ctx.disasm(im, fn):
+                if x.mnemonic == 'rdtsc':
+                    buf[x.address - im.base:x.address - im.base + 2] = b'\x90\x90'
+            ctx.snap[im.new] = (key, bytes(buf), impat, stubat)
+            ctx.ucs.pop(im.new, None)
+        _, blob, self.impat, self.stubat = ctx.snap[im.new]
+        d = im.img.section('.data')
+        if im.new not in ctx.ucs:
+            u = Uc(UC_ARCH_X86, UC_MODE_32)
+            u.mem_map(im.base, size, UC_PROT_READ | UC_PROT_WRITE)
+            u.mem_write(im.base, blob)
+            tlo = im.tlo & ~0xFFF; thi = (im.thi + 0xFFF) & ~0xFFF
+            u.mem_protect(tlo, thi - tlo, UC_PROT_ALL)
+            u.mem_map(STACK, STACKSZ, UC_PROT_READ | UC_PROT_WRITE)
+            u.mem_map(SCR, 0x1000, UC_PROT_ALL)
+            hold = [self]
+            u.hook_add(UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED, lambda *a: hold[0].lazy(*a))
+            u.hook_add(UC_HOOK_MEM_FETCH_UNMAPPED | UC_HOOK_MEM_FETCH_PROT, lambda *a: False)
+            if not im.new:
+                u.hook_add(UC_HOOK_BLOCK, lambda *a: hold[0].block(*a), None, fn, fn + ctx.fsize(im, fn))
+                if ctx.guided: u.hook_add(UC_HOOK_MEM_READ, lambda *a: hold[0].read(*a))
+            ctx.ucs[im.new] = (u, hold, blob, bytes(STACKSZ))
+        else:
+            u, hold, blob, zero = ctx.ucs[im.new]
+            for q in hold[0].pages: u.mem_unmap(q, 0x1000)
+            u.mem_write(STACK, zero)
+            u.mem_write(im.base + d.va, blob[d.va:d.va + d.vsize])
+            u.reg_write(UC_X86_REG_FPSW, 0); u.reg_write(UC_X86_REG_FPTAG, 0xFFFF); u.reg_write(UC_X86_REG_EFLAGS, 2)
+            hold[0] = self
+        self.u = u
+        if ctx.patch and (im.new or ctx.patch[2]): u.mem_write(ctx.patch[0], ctx.patch[1])
+        # bss of the image beyond raw data: made up too (globals)
+        lo = (im.base + d.va + d.raw_size + 3) & ~3; hi = im.base + d.va + d.vsize
+        # zero-initialised statics keep zero except every 3rd run
+        if seed % 3 == 0:
+            blob = self.g.page(lo, (hi - lo) // 4)
+            # class objects and names are compared by address, random content is fine
+            u.mem_write(lo, blob)
+        for a, v in self.ov.items():
+            if im.base + d.va <= a < hi: u.mem_write(a, struct.pack('<I', v))
+        self.data0 = bytes(u.mem_read(im.base + d.va, d.vsize)); self.dlo = im.base + d.va
+    @staticmethod
+    def is_data(nm):
+        return bool(re.match(r'\?\w+(@\w+)*@@[0-4]', nm)) or nm.startswith('?') and bool(re.search(r'@@3', nm)) or nm in ('_iob', '_adjust_fdiv', '_acmdln')
+    def lazy(self, u, acc, addr, size, value, ud):
+        for p in {addr & ~0xFFF, (addr + size - 1) & ~0xFFF}:
+            p &= M32
+            if p in self.pages: continue
+            try: u.mem_map(p, 0x1000, UC_PROT_READ | UC_PROT_WRITE)
+            except UcError: continue
+            data = self.g.page(p)
+            if self.ov:
+                for a, v in self.ov.items():
+                    if p <= a <= p + 0xFFC: data = data[:a - p] + struct.pack('<I', v) + data[a - p + 4:]
+            self.pages[p] = data
+            u.mem_write(p, data)
+        return True
+    def block(self, u, addr, size, ud):
+        if self.prev is not None: self.exit[self.prev] = (tuple(self.reads[-6:]), self.ncall)
+        self.prev = addr + size
+        self.blocks.add(addr)
+    def read(self, u, acc, addr, size, value, ud):
+        if STACK <= addr < SP0 + 4 or addr >= 0xE0000000: return
+        self.reads.append(addr & ~3)
+        if len(self.reads) > 64: del self.reads[:32]
+    # -- helpers
+    def r32(self, a):
+        for k in range(2):
+            try: return struct.unpack('<I', self.u.mem_read(a & M32, 4))[0]
+            except UcError: self.lazy(self.u, 0, a & M32, 4, 0, None)
+        return 0
+    def w32(self, a, v):
+        for k in range(2):
+            try: self.u.mem_write(a & M32, struct.pack('<I', v & M32)); return
+            except UcError: self.lazy(self.u, 0, a & M32, 4, 0, None)
+    def instack(self, v): return STACK <= v < STACK + STACKSZ
+    def canon(self, v):
+        if self.instack(v): return 'STK'
+        im = self.im
+        if im.base <= v < im.end:
+            t = im.jump.get(v, v)
+            if im.tlo <= t < im.thi:
+                nm = im.names.get(t)
+                return nm if nm and nm in self.c.o.byname else f'fn:{t:#x}'
+            s = self.cstr(v)
+            if s is not None and len(s) >= 1: return 's:' + s
+            nm = im.names.get(v)
+            if nm and nm in self.c.o.byname and nm in self.c.n.byname: return 'd:' + nm
+            return f'd:{v:#x}'
+        return v
+    def cstr(self, v):
+        b = bytearray()
+        try: raw = bytes(self.u.mem_read(v, 128))
+        except UcError: return None
+        i = raw.find(b'\0')
+        if i < 0: return None
+        b = raw[:i]
+        if all(32 <= c < 127 or c in (9, 10, 13) for c in b): return b.decode()
+        return None
+    def push_st0(self, f):
+        """Push a double on the x87 stack by running fld qword."""
+        self.u.mem_write(SCR + 0x800, struct.pack('<d', f))
+    def run(self):
+        u = self.u
+        sig = self.c.sig(self.name)
+        g = self.g
+        esp = SP0
+        u.mem_write(esp, struct.pack('<I', SENT))
+        for i in range(48): self.w32(esp + 4 + i * 4, g.dword(0xA000 + i))
+        pos = esp + 4
+        if sig.known:
+            if sig.hidden:
+                self.w32(pos, HEAP + HEAPSZ + 0x1000); pos += 4
+            for i, p in enumerate(sig.params):
+                n = sig.psize(p)
+                if p.endswith(('*', '&')):
+                    v = HEAP + ((h32(g.seed, i, 5) % HEAPSZ) & ~0xFF)
+                    if p.endswith('*') and h32(g.seed, i, 6) % 8 == 0: v = 0
+                    b = sig.base(p); self.w32(pos, v)
+                    if v and b and p.count('*') + p.count('&') == 1: self.give_vtable(v, b)
+                elif p in ('float',): self.w32(pos, g.flt(h32(g.seed, i, 7)))
+                elif p == 'double':
+                    f = struct.unpack('<f', struct.pack('<I', g.flt(h32(g.seed, i, 7))))[0]
+                    u.mem_write(pos, struct.pack('<d', f))
+                elif n > 4:
+                    for k in range(0, n, 4): self.w32(pos + k, g.flt(h32(g.seed, i, 8, k)) if sig.base(p) in ('FVector', 'FPlane', 'FCoords', 'C3DVECT3', 'C3DQUAT') else g.dword(0xB000 + i * 64 + k))
+                elif p in ('bool', 'unsigned char', 'char'): self.w32(pos, h32(g.seed, i, 9) % 3 if p != 'bool' else h32(g.seed, i, 9) & 1)
+                else:
+                    c = h32(g.seed, i, 10); self.w32(pos, (c >> 8) % 6 if c % 4 else (c if c % 3 else M32))
+                pos += n
+        for a, v in self.ov.items():
+            if SP0 + 4 <= a < SP0 + 0x200: self.w32(a, v)
+        this = HEAP + ((h32(g.seed, 1234) % HEAPSZ) & ~0xFF)
+        regs = {UC_X86_REG_ESP: esp, UC_X86_REG_EBP: 0xEB000001, UC_X86_REG_EBX: 0xEB000002, UC_X86_REG_ESI: 0xEB000003,
+                UC_X86_REG_EDI: 0xEB000004, UC_X86_REG_EAX: 0, UC_X86_REG_EDX: 0, UC_X86_REG_ECX: this}
+        for r, v in regs.items(): u.reg_write(r, v)
+        u.reg_write(UC_X86_REG_FPCW, self.cw)
+        if sig.this and sig.cls: self.give_vtable(this, sig.cls)
+        eip = self.fn; left = self.limit; redo = 0
+        try:
+            while True:
+                try:
+                    u.emu_start(eip, SENT, count=left)
+                    eip = u.reg_read(UC_X86_REG_EIP)
+                    if eip == SENT: break
+                    self.status = 'limit'; raise Stop
+                except UcError as e:
+                    eip = u.reg_read(UC_X86_REG_EIP)
+                    if eip == SENT: break
+                    if e.errno in (UC_ERR_FETCH_PROT, UC_ERR_FETCH_UNMAPPED):
+                        self.ncall += 1
+                        if self.ncall > 400: self.status = 'limit'; raise Stop
+                        eip = self.stub(eip); continue
+                    if e.errno in (UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED, UC_ERR_MAP) and redo < 4:
+                        redo += 1; self.status = 'fault'; raise Stop
+                    self.status = f'err {e}'; raise Stop
+        except Stop: pass
+        if self.status is None:
+            self.status = 'ret'
+            want = self.c.ret_n(self.im.img, self.fn)
+            esp2 = u.reg_read(UC_X86_REG_ESP)
+            self.balanced = esp2 == SP0 + 4 + want and u.reg_read(UC_X86_REG_EBX) == 0xEB000002 and u.reg_read(UC_X86_REG_ESI) == 0xEB000003 \
+                and u.reg_read(UC_X86_REG_EDI) == 0xEB000004 and u.reg_read(UC_X86_REG_EBP) == 0xEB000001
+            r = sig.ret if sig.known else None
+            self.retval = None
+            if r is None or r not in ('void', '', 'float', 'double') or not sig.known:
+                eax = u.reg_read(UC_X86_REG_EAX)
+                if r == 'bool' or r in ('unsigned char', 'char'): eax &= 0xFF
+                self.retval = self.canon(eax) if sig.known and not (sig.ctor and False) else None
+                if sig.known and sig.ret == '' : self.retval = None
+            if sig.known and sig.isfloat():
+                self.retval = self.st0(sig.ret)
+        else: self.balanced = None
+        self.mem = self.memory0() if self.status == 'ret' else None
+        return self
+    def st0(self, ty):
+        u = self.u
+        try:
+            sw = u.reg_read(UC_X86_REG_FPSW); top = (sw >> 11) & 7
+            m, e = u.reg_read(UC_X86_REG_FP0 + top) if False else u.reg_read(UC_X86_REG_ST0)
+            return ('st0', m, e)
+        except Exception: return None
+    def give_vtable(self, obj, cls):
+        im = self.im
+        for nm in (f'??_7{cls}@@6B@',):
+            a = im.byname.get(nm) or (None)
+            if a is None and not im.new: a = self.c.o.byname.get(nm)
+            if a and self.c.o.byname.get(nm): self.w32(obj, a)
+    def fld(self, f):
+        u = self.u
+        u.mem_write(SCR + 0x800, struct.pack('<d', f)); u.mem_write(SCR, b'\xdd\x05' + struct.pack('<I', SCR + 0x800) + b'\x90')
+        u.emu_start(SCR, SCR + 6)
+    def fpop(self):
+        u = self.u
+        u.mem_write(SCR, b'\xdd\x1d' + struct.pack('<I', SCR + 0x808) + b'\x90')
+        u.emu_start(SCR, SCR + 6)
+        return struct.unpack('<d', u.mem_read(SCR + 0x808, 8))[0]
+    def after_call(self, ret):
+        """(uses st0, max eax displacement) by looking at the code after a call."""
+        st = self.c.func_start(self.im, ret); ins = self.c.disasm(self.im, st)
+        i = next((k for k, x in enumerate(ins) if x.address == ret), None)
+        if i is None: return False, None
+        use = None; disp = None; eax = True
+        for x in ins[i:i + 14]:
+            m = x.mnemonic
+            if m.startswith('f') and use is None:
+                if m.startswith(('fld', 'fild')): use = False
+                elif m in X87USE: use = True
+            if eax and x.op_str:
+                for d in re.finditer(r'\[eax(?: \+ (0x[0-9a-f]+|\d+))?\]', x.op_str):
+                    v = int(d[1], 0) if d[1] else 0; disp = max(disp or 0, v)
+                if re.match(r'eax\b', x.op_str) and m in ('mov', 'lea', 'xor', 'pop'): eax = False
+            if m == 'call':
+                eax = False
+                if use is None and '0x' in x.op_str and 'ftol' in (self.target_name(x) or ''): use = True
+                break
+            if m in ('ret', 'jmp'): break
+        return bool(use), disp
+    def target_name(self, x):
+        try: t = int(x.op_str, 16)
+        except ValueError: return None
+        t = self.im.jump.get(t, t)
+        code = self.im.img.read(t - self.im.base, 6)
+        if code[:2] == b'\xff\x25': return self.im.imports.get(struct.unpack('<I', code[2:])[0])
+        return self.im.names.get(t)
+    def caller_pops(self, ret):
+        """bytes the caller pops right after the call returning at ret (add esp, n), or None."""
+        st = self.c.func_start(self.im, ret); ins = self.c.disasm(self.im, st)
+        k = next((q for q, x in enumerate(ins) if x.address == ret), None)
+        for x in (ins[k:k + 8] if k is not None else []):
+            if x.mnemonic in ('call', 'push', 'ret') or x.mnemonic.startswith('j'): return None
+            if x.mnemonic == 'add' and x.op_str.startswith('esp, '): return int(x.op_str.split(', ')[1], 0)
+        return None
+    def static_pushes(self, ret):
+        """bytes pushed for the call returning at ret, seen in the code just before it."""
+        st = self.c.func_start(self.im, ret); ins = self.c.disasm(self.im, st)
+        i = next((k for k, x in enumerate(ins) if x.address + x.size == ret), None)
+        if i is None: return [0]
+        out = []; n = 0
+        jumps = {int(m[1], 16) for x in ins if x.mnemonic.startswith('j') and (m := re.match(r'0x([0-9a-f]+)$', x.op_str))}
+        for x in reversed(ins[:i]):
+            m = x.mnemonic
+            # the prologue's pushes are no arguments
+            if x.address < st + 0x40 and (m == 'push' and x.op_str in ('ebx', 'esi', 'edi', 'ebp') or 'fs:' in x.op_str or x.op_str.startswith('esp,')):
+                break
+            if m == 'push': n += 4
+            elif m == 'sub' and x.op_str.startswith('esp, '): n += int(x.op_str.split(', ')[1], 0)
+            elif m == 'call' or m.startswith('j'): out.append(n)
+            elif m == 'add' and x.op_str.startswith('esp, '): break
+            if m in ('jmp', 'ret') or len(out) > 4 or n > 80: break
+            if x.address in jumps: out.append(n)
+        out.append(n)
+        seen = []
+        for v in out:
+            if v not in seen: seen.append(v)
+        return seen
+    def stub(self, eip):
+        u = self.u; g = self.g
+        esp = u.reg_read(UC_X86_REG_ESP); ret = self.r32(esp); ecx = u.reg_read(UC_X86_REG_ECX)
+        k = self.ncall
+        virtual = False
+        if eip in self.impat: nm = self.impat[eip]; pop = self.c.import_pop(nm)
+        elif eip in self.stubat:
+            nm, a = self.stubat[eip]
+            oa = self.c.o.byname.get(nm, a); pop = self.c.ret_n(self.c.o.img, oa)
+        else:
+            nm = None; virtual = True
+        if virtual:
+            key = (bool(self.im.new), ret)  # per call site: one target's sites can differ (varargs)
+            if key not in self.vpop:
+                cand = self.static_pushes(ret)
+                self.vpop[key] = [cand, 0]
+            cand, idx = self.vpop[key]
+            pop = cand[idx]
+            self.vsites[key] = ret
+            stf, disp = self.after_call(ret)
+            nargs = pop // 4
+            caller_pops = self.caller_pops(ret)  # a cdecl (varargs) call: the caller pops what it pushed
+            if caller_pops is not None:
+                nargs = caller_pops // 4; pop = 0
+            args = [self.r32(esp + 4 + 4 * i) for i in range(nargs)]
+            self.tr.append(('vcall', f'{eip:#x}', self.canon(ecx), *[self.canon(a) for a in args]))
+            for i, a in enumerate(args):
+                if self.instack(a): self.w32(a, g.dword(0xC000 + k * 16 + i))
+            eax = g.dword(0xD000 + k)
+            if disp is not None and args and self.instack(args[0]):
+                for d in range(0, disp + 4, 4): self.w32(args[0] + d, g.flt(h32(g.seed, k, d, 3)))
+                eax = args[0]
+            if stf:
+                self.fld(struct.unpack('<f', struct.pack('<I', g.flt(h32(g.seed, k, 11))))[0])
+            return self.finish(esp, ret, pop, eax, k)
+        if nm in MODEL:
+            pop, eax = MODEL[nm](self, ecx, lambda i: self.r32(esp + 4 + 4 * i))
+            self.ncall -= 1
+            return self.finish(esp, ret, pop, eax, -1)
+        base = nm.split('@@')[0]
+        special = self.special(nm, esp, k)
+        if special is not None: return self.finish(esp, ret, 0, special if special is not True else None, k)
+        sig = self.c.sig(nm)
+        args = []; pos = esp + 4; raw = []
+        if sig.known:
+            hid = None
+            if sig.hidden:
+                hid = self.r32(pos); pos += 4
+            for p in sig.params:
+                n = sig.psize(p)
+                vals = [self.r32(pos + i) for i in range(0, n, 4)]
+                pos += n
+                if p in ('unsigned char', 'char', 'bool'): vals = [vals[0] & 0xFF]
+                if p in ('unsigned short', 'short'): vals = [vals[0] & 0xFFFF]
+                cv = [self.canon(v) for v in vals]
+                if p.endswith(('&', '*')) and cv[0] == 'STK':
+                    b = sig.base(p); size = SIZES.get(b, 0) if b else {'float': 4, 'int': 4}.get(re.sub(r'const | [&*]$', '', p), 0)
+                    if 'const' in p:
+                        if b == 'FString':
+                            d = self.r32(vals[0]); num = self.r32(vals[0] + 4)
+                            cv = ['STK', num if num == 0 else (self.canon(d), num)]
+                        elif size: cv = ['STK', bytes(u.mem_read(vals[0], size)).hex()]
+                    elif 'char' in p:
+                        s = self.cstr(vals[0]); cv = ['STK', s]
+                args += cv; raw.append((p, vals))
+            if sig.varargs:
+                fmt = None
+                for p, v in raw:
+                    if 'char' in p: fmt = self.cstr(v[0])
+                if fmt:
+                    for m in re.finditer(r'%[-+0-9. ]*([a-zA-Z%])', fmt):
+                        if m[1] == '%': continue
+                        n = 8 if m[1] in 'fgeE' else 4
+                        args += [self.canon(self.r32(pos + i)) for i in range(0, n, 4)]; pos += n
+            if not sig.this and sig.cc == '__cdecl': pop = 0
+        else:
+            args = [self.canon(self.r32(esp + 4 + 4 * i)) for i in range(pop // 4)]
+        ev = ('call', nm, *([self.canon(ecx)] if sig.this else []), *args)
+        self.tr.append(ev)
+        if nm.startswith(TERMINAL): self.status = 'term'; raise Stop
+        # out parameters
+        for p, vals in raw:
+            if 'const' in p or not p.endswith(('&', '*')): continue
+            b = sig.base(p); size = SIZES.get(b, 0) if b else 4
+            if p.endswith('& *') or p.count('*') + p.count('&') > 1: size = 4
+            if 'char' in p or 'void' in p: size = 0
+            if size and b != 'FString' and self.instack(vals[0]):
+                for d in range(0, size, 4):
+                    self.w32(vals[0] + d, g.flt(h32(g.seed, k, d, 4)) if b in ('FVector', 'FPlane', 'FCoords') or p.startswith('float') else g.dword(0xE000 + k, d))
+        eax = g.dword(0xF000 + k)
+        if sig.known:
+            r = sig.ret
+            if sig.hidden:
+                b = sig.base(r); size = SIZES.get(b, 4) or 4
+                for d in range(0, size, 4):
+                    v = g.flt(h32(g.seed, k, d, 5)) if b in ('FVector', 'FPlane', 'FCoords', 'FBox', 'FSphere', 'C3DVECT3') else g.dword(0x11000 + k, d)
+                    if b == 'FString': v = 0
+                    self.w32(hid + d, v)
+                eax = hid
+            elif r in ('float', 'double'):
+                self.fld(struct.unpack('<f', struct.pack('<I', g.flt(h32(g.seed, k, 12))))[0]); eax = None
+            elif r == 'bool': eax = h32(g.seed, k, 13) & 1
+            elif r == 'int': eax = g.dword(0x12000 + k) if h32(g.seed, k, 14) % 3 else h32(g.seed, k, 15) & 1
+            elif r.endswith('*') or r.endswith('&'):
+                eax = HEAP + ((h32(g.seed, k, 16) % HEAPSZ) & ~0xFF) if h32(g.seed, k, 17) % 5 else 0
+                b = sig.base(r)
+                if eax and b and 'operator new' not in sig.dem: self.give_vtable(eax, b)
+                if 'operator new' in sig.dem or 'Malloc' in sig.dem or r.endswith('&'): eax = HEAP + HEAPSZ + 0x10000 + k * 0x1000
+            elif sig.ctor and '~' not in sig.dem.split('(')[0]:
+                eax = ecx
+                size = SIZES.get(sig.cls, 0)
+                if size and self.instack(ecx):
+                    for d in range(0, size, 4):
+                        self.w32(ecx + d, 0 if sig.cls == 'FString' else (g.flt(h32(g.seed, k, d, 6)) if sig.cls in ('FVector', 'FPlane', 'FCoords') else g.dword(0x13000 + k, d)))
+        return self.finish(esp, ret, pop, eax, k)
+    def special(self, nm, esp, k):
+        u = self.u; a = lambda i: self.r32(esp + 4 + 4 * i)
+        if nm == '_ftol':
+            f = self.fpop()
+            v = int(f) if f == f and abs(f) < 2 ** 62 else 0
+            u.reg_write(UC_X86_REG_EDX, (v >> 32) & M32); self.edx_set = True; return v & M32
+        if nm.startswith('_CI'):
+            f = self.fpop(); args = [f]
+            if nm in ('_CIpow', '_CIatan2', '_CIfmod'): args.append(self.fpop())
+            self.tr.append(('call', nm, *args)); self.fld(struct.unpack('<f', struct.pack('<I', self.g.flt(h32(self.g.seed, k, 21))))[0]); return True
+        if nm in ('memcpy', 'memmove', '?appMemcpy@@YAPAXPAXPBXH@Z', '?appMemmove@@YAPAXPAXPBXH@Z'):
+            d, s, n = a(0), a(1), a(2)
+            if n > 0x10000: self.status = 'limit'; raise Stop
+            for p in range(d & ~0xFFF, d + n, 0x1000): self.r32(p)
+            for p in range(s & ~0xFFF, s + n, 0x1000): self.r32(p)
+            if n:
+                self.r32(d + n - 1); self.r32(s + n - 1)
+                u.mem_write(d, bytes(u.mem_read(s, n)))
+            return d
+        if nm in ('memset', '?appMemset@@YAPAXPAXHH@Z', '?appMemzero@@YAXPAXH@Z'):
+            d = a(0); n = a(2) if 'zero' not in nm else a(1); c = a(1) & 0xFF if 'zero' not in nm else 0
+            if n > 0x10000: self.status = 'limit'; raise Stop
+            for p in range(d & ~0xFFF, d + n, 0x1000): self.r32(p)
+            if n: self.r32(d + n - 1); u.mem_write(d, bytes([c]) * n)
+            return d
+        return None
+    edx_set = False
+    def finish(self, esp, ret, pop, eax, k):
+        u = self.u
+        if k in self.ovr: eax = self.ovr[k]
+        if eax is not None and eax is not True: u.reg_write(UC_X86_REG_EAX, eax & M32)
+        u.reg_write(UC_X86_REG_ECX, 0xCC000001)
+        if not self.edx_set: u.reg_write(UC_X86_REG_EDX, 0xCC000002)
+        self.edx_set = False
+        u.reg_write(UC_X86_REG_ESP, esp + 4 + pop)
+        if ret == SENT: return SENT
+        return ret
+    def memory(self): return self.mem
+    def memory0(self):
+        """final non-stack memory: {addr: dword} that changed"""
+        out = {}
+        for p, data in self.pages.items():
+            if p == 0: continue  # fs:[0]
+            now = bytes(self.u.mem_read(p, 0x1000))
+            if now != data:
+                for i in range(0, 0x1000, 4):
+                    if now[i:i + 4] != data[i:i + 4]: out[p + i] = self.canon(struct.unpack_from('<I', now, i)[0])
+        now = bytes(self.u.mem_read(self.dlo, len(self.data0)))
+        if now != self.data0:
+            for i in range(0, len(now) & ~3, 4):
+                if now[i:i + 4] != self.data0[i:i + 4]:
+                    nm = self.im.names.get(self.dlo + i)
+                    out[nm if nm and nm in self.c.o.byname else self.dlo + i] = self.canon(struct.unpack_from('<I', now, i)[0])
+        return out
+
+def leaders(ctx, fn):
+    ins = ctx.disasm(ctx.o, fn); out = {fn}; end = fn + ctx.fsize(ctx.o, fn)
+    for x in ins:
+        if x.mnemonic.startswith('j'):
+            m = re.match(r'0x([0-9a-f]+)$', x.op_str)
+            if m and fn <= int(m[1], 16) < end: out.add(int(m[1], 16))
+            if x.address + x.size < end: out.add(x.address + x.size)
+    return out
+
+def mutants(ctx, fn, count, rnd):
+    """Small changes to the original's code: (address, bytes, text)."""
+    ins = [x for x in ctx.disasm(ctx.o, fn) if x.id]
+    rel = {ctx.o.base + r for r in ctx.o.img.base_relocs()}
+    out = []
+    for _ in range(count * 20):
+        if len(out) >= count: break
+        x = rnd.choice(ins); b = bytearray(x.bytes)
+        if any(a in rel for a in range(x.address, x.address + x.size)): continue
+        if x.mnemonic in ('push', 'pop', 'nop', 'ret', 'call', 'int3', 'lea') and x.mnemonic != 'lea': continue
+        if x.mnemonic.startswith('j') and x.mnemonic != 'jmp':
+            if x.size == 2: b[0] ^= 1
+            elif b[0] == 0x0F: b[1] ^= 1
+        elif x.imm_offset and x.imm_size and x.mnemonic not in ('jmp',) and 'esp' not in x.op_str: b[x.imm_offset] ^= 1 << rnd.randrange(3)
+        elif x.disp_offset and x.disp_size and 'esp' not in x.op_str and 'ebp' not in x.op_str and 'fs:' not in x.op_str: b[x.disp_offset] ^= 4
+        elif b[0] in (0xD8, 0xDC) and len(b) >= 2: b[1] ^= 0x08   # fadd<->fmul, fsub<->fsubr...
+        elif b[0] in (0x2B, 0x03): b[0] ^= 0x28
+        else: continue
+        out.append((x.address, bytes(b), f'{x.address:#x} {x.mnemonic} {x.op_str}'))
+    return out
+
+def mutate(ctx, name, args):
+    """How many mutants of the original the runs tell apart from it."""
+    class Same: pass
+    fo = int(name, 16) if name.startswith('0x') else ctx.o.byname[name]
+    nm = ctx.o.names.get(fo, f'FUN_{fo:08x}')
+    rnd = random.Random(args.seed); ms = mutants(ctx, fo, args.mutate, rnd); left = []
+    base = {}
+    for i in range(args.runs):
+        seed = args.seed * 1000 + i; cw = 0x27F if i % 2 else 0x7F; vp = {}
+        a = Run(ctx, ctx.o, fo, fo, nm, seed, args.limit, cw, vp).run()
+        base[i] = (a, vp, a.memory() if a.status == 'ret' else None)
+    for m in ms:
+        ctx.patch = (m[0], m[1], True); killed = False; ctx.ucs.pop(False, None)
+        for i, (a, vp, mem) in base.items():
+            seed = args.seed * 1000 + i; cw = 0x27F if i % 2 else 0x7F
+            b = Run(ctx, ctx.o, fo, fo, nm, seed, args.limit, cw, {k: list(v) for k, v in vp.items()}).run()
+            k = min(len(a.tr), len(b.tr)) if 'limit' in (a.status, b.status) else max(len(a.tr), len(b.tr))
+            if a.tr[:k] != b.tr[:k] or ('limit' not in (a.status, b.status) and a.status != b.status) or \
+                    (a.status == b.status == 'ret' and (a.retval != b.retval or mem != b.memory())): killed = True; break
+        if not killed: left.append(m[2])
+    ctx.patch = None; ctx.ucs.pop(False, None)
+    print(f'mutants {fo:#x} {nm[:60]}: {len(ms) - len(left)}/{len(ms)} detected')
+    for t in left[:12]: print('    survived:', t)
+
+def same(x, y):
+    """Values alike, taking unnamed data that a swapped unit moved as alike."""
+    if x == y: return True
+    if isinstance(x, str) and isinstance(y, str): return x.startswith('d:0x') and y.startswith('d:0x')
+    if isinstance(x, (tuple, list)) and isinstance(y, (tuple, list)):
+        return len(x) == len(y) and all(same(p, q) for p, q in zip(x, y))
+    return False
+
+def test(ctx, name, args):
+    """Compare; when the traces differ, once more stepping into every callee of the unit
+    (one side may have expanded a function the other calls)."""
+    ctx.step_unit = args.step_unit; ctx.snap = {}; ctx.ucs = {}
+    r, lines = test1(ctx, name, args)
+    if r is False and not args.step_unit:
+        ctx.step_unit = True; ctx.snap = {}; ctx.ucs = {}
+        r2, lines2 = test1(ctx, name, args)
+        if r2 or len(lines2) < len(lines): r = r2; lines = ['[unit stepped] ' + lines2[0]] + lines2[1:]
+    ctx.step_unit = False
+    print('\n'.join(lines)); sys.stdout.flush()
+    return r
+
+def guide(ctx, fo, nm, args, lead, cov, cases):
+    """More cases for branches seen going one way only: change what was read, or returned by a
+    call, just before the branch."""
+    ins = [x for x in ctx.disasm(ctx.o, fo) if x.id]; end = fo + ctx.fsize(ctx.o, fo)
+    br = []
+    for i, x in enumerate(ins):
+        if not x.mnemonic.startswith('j'): continue
+        m = re.match(r'0x([0-9a-f]+)$', x.op_str); f = x.address + x.size
+        imms = []
+        for y in ins[max(0, i - 4):i]:
+            for q in re.finditer(r'(?:^|, )(-?0x[0-9a-f]+|-?\d+)$', y.op_str):
+                if y.mnemonic in ('cmp', 'test', 'and', 'sub', 'add'): imms.append(int(q[1], 0))
+        if x.mnemonic != 'jmp' and m: br.append((f, [int(m[1], 16), f], imms, x))
+        elif x.mnemonic == 'jmp' and not m:
+            n = max([v for v in imms if 0 < v < 64] + [8]); br.append((f, None, list(range(n + 4)), x))
+    runs = 0; progress = True; tried = set(); pool = list(cases)
+    while progress and runs < args.guide:
+        progress = False
+        for f, sides, imms, x in br:
+            want = [t for t in sides if t in lead and t not in cov] if sides else [t for t in lead if t not in cov]
+            if not want: continue
+            src = [c for c in cases if f in c[3].exit][-3:]
+            for seed, ov, ovr, r, _ in src:
+                rd, nc = r.exit[f]
+                vals = []
+                for v in imms + [0, 1, 2, -1, 4, HEAP + 0x4400, 0x3F800000, 0x43000000, 0xC3000000]:
+                    for w in ((v, v + 1, v - 1) if v in imms else (v,)):
+                        if w & M32 not in vals: vals.append(w & M32)
+                keys = [('m', a) for a in dict.fromkeys(reversed(rd))][:4] + ([('r', nc)] if nc else [])
+                for kind, a in keys:
+                    for v in vals:
+                        key = (f, seed, kind, a, v, tuple(sorted(ov.items())), tuple(sorted(ovr.items())))
+                        if key in tried or runs >= args.guide: continue
+                        tried.add(key); runs += 1
+                        ov2, ovr2 = dict(ov), dict(ovr)
+                        if kind == 'm': ov2[a] = v
+                        else: ovr2[a] = v
+                        cw = 0x27F if seed % 2 else 0x7F
+                        q = run_orig(ctx, fo, nm, seed, args.limit, cw, ov2, ovr2)
+                        new = (q[0].blocks & lead) - cov
+                        if new:
+                            cov |= new; progress = True
+                            cases.append((seed, ov2, ovr2, q[0], q[1]))
+                            if sides is None or not [t for t in sides if t in lead and t not in cov]: break
+                    else: continue
+                    break
+                if sides and not [t for t in sides if t in lead and t not in cov]: break
+    return runs
+
+def run_orig(ctx, fo, nm, seed, limit, cw, ov, ovr):
+    vpop = {}
+    for attempt in range(24):
+        a = Run(ctx, ctx.o, fo, fo, nm, seed, limit, cw, vpop, ov, ovr).run()
+        if a.status != 'ret' or a.balanced: break
+        progressed = False
+        for k, (cand, idx) in reversed(list(vpop.items())):
+            if idx + 1 < len(cand): vpop[k][1] += 1; progressed = True; break
+            vpop[k][1] = 0
+        if not progressed: break
+    return a, vpop
+
+def test1(ctx, name, args):
+    lines = []
+    print = lambda *a: lines.append(' '.join(map(str, a)))
+    o, n = ctx.o, ctx.n
+    if name.startswith('0x'):
+        fo = int(name, 16); nm = o.names.get(fo, f'FUN_{fo:08x}'); fn = n.byname.get(nm, fo)
+    else:
+        nm = name; fo = o.byname.get(name); fn = n.byname.get(name)
+        if fo is None or fn is None: print(f'{name}: not found ({fo}, {fn})'); return None, lines
+    lead = leaders(ctx, fo); cov = set(); bad = []; done = 0; limit = 0; term = 0
+    ctx.guided = args.guide > 0
+    cases = []
+    for i in ([args.only - args.seed * 1000] if args.only else range(args.runs)):
+        seed = args.seed * 1000 + i; cw = 0x27F if seed % 2 else 0x7F
+        a, vpop = run_orig(ctx, fo, nm, seed, args.limit, cw, {}, {})
+        cov |= a.blocks & lead
+        cases.append((seed, {}, {}, a, vpop))
+    if args.guide and not args.only: guide(ctx, fo, nm, args, lead, cov, cases)
+    for i, (seed, ov, ovr, a, vpop) in enumerate(cases):
+        cw = 0x27F if seed % 2 else 0x7F
+        b = Run(ctx, n, fo, fn, nm, seed, args.limit, cw, vpop, ov, ovr).run()
+        cov |= a.blocks & lead
+        if args.trace and (args.only or i < args.trace):
+            print(f'seed {seed}: {a.status}/{b.status} bal {a.balanced}/{b.balanced}')
+            for e in a.tr: print('   O', e)
+            for e in b.tr: print('   N', e)
+        why = None
+        if 'limit' in (a.status, b.status) or 'fault' in (a.status, b.status):
+            limit += 1; m = min(len(a.tr), len(b.tr))
+            if not same(a.tr[:m], b.tr[:m]): why = 'trace'
+        else:
+            if a.status == 'term': term += 1
+            if not same(a.tr, b.tr): why = 'trace'
+            elif a.status != b.status: why = f'status {a.status}/{b.status}'
+            elif a.status == 'ret':
+                done += 1
+                if a.balanced != b.balanced: why = f'balance {a.balanced}/{b.balanced}'
+                elif not same(a.retval, b.retval): why = f'return {a.retval}/{b.retval}'
+                else:
+                    ma, mb = a.memory(), b.memory()
+                    if ma != mb:
+                        d = [(hex(k) if isinstance(k, int) else k, ma.get(k), mb.get(k)) for k in {**ma, **mb} if not same(ma.get(k), mb.get(k))]
+                        if d: why = f'memory {len(d)}: {d[:4]}'
+        if why:
+            if why == 'trace':
+                k = next((j for j, (x, y) in enumerate(zip(a.tr, b.tr)) if not same(x, y)), min(len(a.tr), len(b.tr)))
+                why = f'trace at {k}: O {a.tr[k] if k < len(a.tr) else None} N {b.tr[k] if k < len(b.tr) else None}'
+            bad.append((f'{seed}' + (f' ov {ov} {ovr}' if ov or ovr else ''), why))
+    pct = 100 * len(cov) / max(1, len(lead))
+    print(f'{"DIFF" if bad else "same"} {fo:#x} {nm[:70]}  cases {len(cases)}: returned {done}, asserted {term}, limit {limit}; '
+          f'{len(bad)} differ; blocks {len(cov)}/{len(lead)} ({pct:.0f}%)')
+    for s, w in bad[:args.show]: print(f'    seed {s}: {w}'[:600])
+    if args.uncovered:
+        print('    not reached:', ' '.join(hex(x) for x in sorted(lead - cov)))
+    return not bad, lines
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument('module'); ap.add_argument('names', nargs='*')
+    ap.add_argument('--runs', type=int, default=60); ap.add_argument('--seed', type=int, default=1); ap.add_argument('--limit', type=int, default=20000)
+    ap.add_argument('--trace', type=int, default=0); ap.add_argument('--show', type=int, default=3); ap.add_argument('--unit'); ap.add_argument('--below', type=float, default=100.0)
+    ap.add_argument('--uncovered', action='store_true'); ap.add_argument('--mutate', type=int, default=0); ap.add_argument('--guide', type=int, default=400); ap.add_argument('--only', type=int, default=0); ap.add_argument('--step-unit', action='store_true')
+    args = ap.parse_intermixed_args()
+    ctx = Ctx(args.module)
+    names = list(args.names)
+    if args.unit:
+        sc = json.load(open(f'build/{args.module}/score/scores.json'))[args.unit]
+        for f in sc['functions']:
+            if f['match'] < args.below: names.append(f['name'])
+    if args.mutate:
+        for n in names: mutate(ctx, n, args)
+        return
+    bad = [n for n in names if test(ctx, n, args) is False]
+    if len(names) > 1: print(f'{len(names)} functions, {len(bad)} differ')
+if __name__ == '__main__': main()

@@ -1,0 +1,108 @@
+# D3DDrv.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Two source files, in link order: D3DDrv (which creates the precompiled
+# header, so it holds the headers' unreferenced inline members) and Direct3D7.
+# The jump table and the C runtime (with the import thunks, the GUIDs of
+# dxguid.lib and the export directory) are units of their own.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place.
+
+[module]
+name = "D3DDrv"
+binary = "system/D3DDrv.dll"
+base = 0x10000000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x100169F8
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib", "ole32.lib", "dxguid.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# Epic's D3DDrv.dsp, 8-bit, but /O2 for its /Ox family: /Oa does not match.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2",
+          "/D_WINDOWS", "/DNDEBUG", "/DWIN32", "/DThisPackage=D3DDrv"]
+includes = ["Core/Inc", "Engine/Inc", "C3D/src", "cache:directx7/Inc"]
+pch = { header = "D3DDrv.h", source = "D3DDrv/Src/D3DDrv.cpp" }
+# tools/check_headers: everything that declares exported names.
+headers = ["D3DDrv.h"]
+groups = [
+	[".text$a",  0x10001000],  # incremental jump table
+	[".text$b",  0x10001510],  # the source files' code
+	[".text$c",  0x100164A4],  # import thunks, C runtime stubs
+	[".text$p",  0x10016AC0],  # the linker's padding after the code, shared out as each unit's room to grow
+	[".text$x",  0x10017B50],  # exception-handling funclets
+	[".rdata$a", 0x1001A000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x1001A9B0],  # dxguid.lib, C runtime
+	[".rdata$x", 0x1001CBF8],  # exception-handling tables
+	[".rdata$z", 0x1001F470],  # export directory
+	[".CRT$XCA", 0x10027000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x10027104],  # static initialisers
+	[".CRT$XCZ", 0x1002710C],  # C runtime: the other initialiser tables
+	[".data$a",  0x10027520],
+	[".data$b",  0x10029AF0],  # RTTI of type_info
+	[".bss$a",   0x10029B08],
+	[".bss$b",   0x1002A900],  # C runtime
+	[".idata",   0x1002B000],
+]
+
+[header]
+pe_offset = 0xd8
+reloc_vsize = 0x1df1
+rich = [[0xe, 7299, 2], [0xa, 8447, 4], [0x0, 0, 1], [0x1, 0, 157], [0x13, 8034, 7], [0xb, 8447, 5], [0x4, 8447, 7]]
+directories = { export = [0x1f470, 0x6ddc], import = [0x2b000, 0x8c], iat = [0x2b47c, 0x3f0] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10001000, 0x10001510],
+]
+
+[[unit]]
+name = "D3DDrv"
+source = "D3DDrv/Src/D3DDrv.cpp"
+swapped = true
+ranges = [
+	[0x10001510, 0x10001F70],
+	[0x10016AC0, 0x10016D00],
+	[0x10017B50, 0x10017C00],
+	[0x1001CBF8, 0x1001CCD0],
+	[0x10027520, 0x10027530],
+	[0x10029B08, 0x10029CF0],
+]
+
+[[unit]]
+name = "Direct3D7"
+source = "D3DDrv/Src/Direct3D7.cpp"
+swapped = true
+ranges = [
+	[0x10001F70, 0x100164A4],
+	[0x10016D00, 0x10017B50],
+	[0x10017C00, 0x1001980C],
+	[0x1001A000, 0x1001A9B0],
+	[0x1001CCD0, 0x1001F470],
+	[0x10027104, 0x1002710C],
+	[0x10027530, 0x10029AF0],
+	[0x10029CF0, 0x1002A900],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x100164A4, 0x10016AC0],
+	[0x1001A9B0, 0x1001CBF8],
+	[0x1001F470, 0x1002624C],
+	[0x10027000, 0x10027104],
+	[0x1002710C, 0x10027520],
+	[0x10029AF0, 0x10029B08],
+	[0x1002A900, 0x1002A930],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x1002B000, 0x1002D0F5],
+]

@@ -1,0 +1,794 @@
+# Editor.dll: an incremental link, rebuilt in the frozen layout.
+#
+# Split into its source files, in link order: the Editor files in the order
+# of the .dsp (case-insensitive alphabetical, then UPackItCommandlet and
+# UZeeUAXExtract, added later), the import thunks, then the C3D library's
+# members in the order the link pulled them in. C3DEditor.cpp is our name
+# for the first file, the editor's C3D mesh import and spline tools: the
+# binary names it nowhere. The code boundaries come from the guard names, the static initialiser table (one padded run per
+# file) and the parse helpers of UnParams.cpp; a relink moved polyTexScale
+# and polyUpdateMaster (UnEdCsg.cpp) among UZeeUAXExtract's functions. The
+# data boundaries come from the references: each object's contribution to
+# .rdata, the exception tables, .data and .bss is one block, in link order.
+# The C3D members' functions are named after our C3D sources, laid out over
+# Editor.dll's copy (config/Editor/symbols.txt).
+
+[module]
+name = "Editor"
+binary = "system/Editor.dll"
+base = 0x10200000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x10311C65
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+imports = ["Core", "Engine", "Window"]
+libs = ["ddraw.lib", "user32.lib", "oleaut32.lib", "advapi32.lib", "shell32.lib", "gdi32.lib", "msvcrt.lib", "kernel32.lib"]
+cflags = ["/Zp4", "/MD", "/GX", "/O2", "/Ob2", "/YX", "/DWIN32", "/DNDEBUG", "/D_WINDOWS"]
+includes = ["Core/Inc", "../Inc", "../../Engine/Inc", "../../Window/Inc", "C3D/src"]
+headers = ["Editor.h", "EditorEngine.h", "UnTopics.h"]
+annotated_headers = ["Engine/Inc/UnEngineWin.h"]
+
+groups = [
+	[".text$a", 0x10201000],
+	[".text$b", 0x10204BC0],
+	[".text$b001", 0x102D3AD0],
+	[".text$x", 0x10321170],
+	[".text$x001", 0x1032A430],
+	[".text$y", 0x1032CFA0],
+	[".rdata$a", 0x1032F000],
+	[".rdata$a001", 0x10337C30],
+	[".rdata$a002", 0x103397B0],
+	[".rdata$x", 0x1033A2A8],
+	[".rdata$z", 0x103545A0],
+	[".CRT$XCT", 0x10362000],
+	[".CRT$XCU", 0x10362104],
+	[".data$a", 0x103627E0],
+	[".data$a001", 0x10362800],
+	[".data$a002", 0x1036F548],
+	[".data$a003", 0x103702E0],
+	[".bss$a", 0x103704D0],
+	[".idata", 0x103CF000],
+]
+
+[header]
+pe_offset = 0xf0
+reloc_vsize = 0x17bb5
+rich = [[0xc, 7291, 1], [0xe, 7299, 3], [0xa, 8447, 4], [0x13, 8022, 3], [0x13, 8034, 10], [0x1, 0, 1091], [0x0, 0, 1], [0x13, 9049, 5], [0xb, 8447, 56], [0x4, 8447, 9]]
+directories = { export = [0x157520, 0xa0a4], import = [0x1cf000, 0xf0], iat = [0x1d0744, 0x1654] }
+
+# The incremental linker's jump table.
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10201000, 0x10204BC0],
+]
+
+[[unit]]
+name = "C3DEditor"
+source = "Editor/Src/C3DEditor.cpp"
+ranges = [
+	[0x10204BC0, 0x1021BC90],
+	[0x10321170, 0x10322B30],
+	[0x1032F000, 0x103303AC],
+	[0x1033A2A8, 0x1033C4C8],
+	[0x10362800, 0x103628D4],
+	[0x103704D0, 0x10370C48],
+]
+
+[[unit]]
+name = "EdHook"
+source = "Editor/Src/EdHook.cpp"
+ranges = [
+	[0x1021BC90, 0x10239940],
+	[0x10322B30, 0x10324BB0],
+	[0x103303AC, 0x10331B20],
+	[0x1033C4C8, 0x10340018],
+	[0x10362104, 0x10362120],
+	[0x103628D4, 0x103643C4],
+	[0x103702E0, 0x10370454],
+	[0x10370C48, 0x10398400],
+]
+
+[[unit]]
+name = "EditorPackage"
+source = "Editor/Src/Editor.cpp"
+swapped = true
+ranges = [
+	[0x10239940, 0x10239C00],
+	[0x10362120, 0x10362164],
+	[0x103643C4, 0x1036440C],
+	[0x10398400, 0x1039841C],
+]
+
+[[unit]]
+name = "TTFontImport"
+source = "Editor/Src/TTFontImport.cpp"
+swapped = true
+ranges = [
+	[0x10239C00, 0x1023B0D0],
+	[0x10324BB0, 0x10324C10],
+	[0x10331B20, 0x103320A0],
+	[0x10340018, 0x10340158],
+	[0x10362164, 0x10362170],
+	[0x1036440C, 0x103645F4],
+	[0x1039841C, 0x10398A28],
+]
+
+[[unit]]
+name = "UAnalyzeCommandlet"
+source = "Editor/Src/UAnalyzeCommandlet.cpp"
+swapped = true
+ranges = [
+	[0x1023B0D0, 0x1023C330],
+	[0x10324C10, 0x10324F10],
+	[0x103320A0, 0x1033213C],
+	[0x10340158, 0x10340438],
+	[0x10362170, 0x10362180],
+	[0x103645F4, 0x10364768],
+	[0x10398A28, 0x10399508],
+]
+
+[[unit]]
+name = "UBatchExportCommandlet"
+source = "Editor/Src/UBatchExportCommandlet.cpp"
+swapped = true
+ranges = [
+	[0x1023C330, 0x1023CD40],
+	[0x10324F10, 0x103250B0],
+	[0x1033213C, 0x103321DC],
+	[0x10340438, 0x103405E0],
+	[0x10362180, 0x1036218C],
+	[0x10364768, 0x1036483C],
+	[0x10399508, 0x10399B08],
+]
+
+[[unit]]
+name = "UBrushBuilder"
+source = "Editor/Src/UBrushBuilder.cpp"
+ranges = [
+	[0x1023CD40, 0x1023EB90],
+	[0x103250B0, 0x10325180],
+	[0x103321DC, 0x103323B8],
+	[0x103405E0, 0x10340AB0],
+	[0x1036218C, 0x10362198],
+	[0x1036483C, 0x103648F4],
+	[0x10399B08, 0x1039A108],
+]
+
+[[unit]]
+name = "UConformCommandlet"
+source = "Editor/Src/UConformCommandlet.cpp"
+swapped = true
+ranges = [
+	[0x1023EB90, 0x1023F300],
+	[0x10325180, 0x103252F0],
+	[0x103323B8, 0x10332454],
+	[0x10340AB0, 0x10340C18],
+	[0x10362198, 0x103621A4],
+	[0x103648F4, 0x103649DC],
+	[0x1039A108, 0x1039A708],
+]
+
+[[unit]]
+name = "UMakeCommandlet"
+source = "Editor/Src/UMakeCommandlet.cpp"
+swapped = true
+ranges = [
+	[0x1023F300, 0x10240890],
+	[0x103252F0, 0x103256B0],
+	[0x10332454, 0x103324EC],
+	[0x10340C18, 0x10340F50],
+	[0x103621A4, 0x103621B0],
+	[0x103649DC, 0x10364A80],
+	[0x1039A708, 0x1039AD08],
+]
+
+[[unit]]
+name = "UMapExportCommandlet"
+source = "Editor/Src/UMapExportCommandlet.cpp"
+swapped = true
+ranges = [
+	[0x10240890, 0x10241400],
+	[0x103256B0, 0x10325890],
+	[0x103324EC, 0x10332588],
+	[0x10340F50, 0x10341148],
+	[0x103621B0, 0x103621BC],
+	[0x10364A80, 0x10364B28],
+	[0x1039AD08, 0x1039B308],
+]
+
+[[unit]]
+name = "UMapImportCommandlet"
+source = "Editor/Src/UMapImportCommandlet.cpp"
+ranges = [
+	[0x10241400, 0x10242190],
+	[0x10325890, 0x10325A50],
+	[0x10332588, 0x1033275C],
+	[0x10341148, 0x10341308],
+	[0x103621BC, 0x103621C8],
+	[0x10364B28, 0x10364D10],
+	[0x1039B308, 0x1039B908],
+]
+
+[[unit]]
+name = "UMasterCommandlet"
+source = "Editor/Src/UMasterCommandlet.cpp"
+pch = false  # built without the precompiled header
+swapped = true
+ranges = [
+	[0x10242190, 0x10248EB0],
+	[0x10325A50, 0x103268E0],
+	[0x1033275C, 0x10332A28],
+	[0x10341308, 0x10342490],
+	[0x103621C8, 0x103621D4],
+	[0x10364D10, 0x1036549C],
+	[0x1039B908, 0x1039BF08],
+]
+
+[[unit]]
+name = "UMergeDXTCommandlet"
+source = "Editor/Src/UMergeDXTCommandlet.cpp"
+ranges = [
+	[0x10248EB0, 0x10249CF0],
+	[0x103268E0, 0x10326B00],
+	[0x10332A28, 0x10332AE4],
+	[0x10342490, 0x10342708],
+	[0x103621D4, 0x103621E0],
+	[0x1036549C, 0x10365610],
+	[0x1039BF08, 0x1039C508],
+]
+
+[[unit]]
+name = "UnBsp"
+source = "Editor/Src/UnBsp.cpp"
+swapped = true
+ranges = [
+	[0x10249CF0, 0x10251A70],
+	[0x10326B00, 0x10326E20],
+	[0x10332AE4, 0x1033302C],
+	[0x10342708, 0x10343A98],
+	[0x103621E0, 0x103621E4],
+	[0x10365610, 0x10365A70],
+	[0x1039C508, 0x1039C5B8],
+]
+
+[[unit]]
+name = "UnEdAct"
+source = "Editor/Src/UnEdAct.cpp"
+swapped = true
+ranges = [
+	[0x10251A70, 0x10256380],
+	[0x10326E20, 0x10326FA0],
+	[0x1033302C, 0x103332FC],
+	[0x10343A98, 0x10344290],
+	[0x10365A70, 0x10365ABC],
+]
+
+[[unit]]
+name = "UnEdCam"
+source = "Editor/Src/UnEdCam.cpp"
+ranges = [
+	[0x10256380, 0x1025F6A0],
+	[0x10326FA0, 0x103271B0],
+	[0x103332FC, 0x103337D4],
+	[0x10344290, 0x10345058],
+	[0x103621E4, 0x10362200],
+	[0x10365ABC, 0x10366068],
+	[0x1039C5B8, 0x1039C6E0],
+]
+
+[[unit]]
+name = "UnEdClick"
+source = "Editor/Src/UnEdClick.cpp"
+swapped = true
+ranges = [
+	[0x1025F6A0, 0x10260D70],
+	[0x103271B0, 0x10327230],
+	[0x103337D4, 0x103338F8],
+	[0x10345058, 0x10345418],
+	[0x10362200, 0x10362204],
+	[0x10366068, 0x103663C4],
+	[0x1039C6E0, 0x1039C738],
+]
+
+[[unit]]
+name = "UnEdCnst"
+source = "Editor/Src/UnEdCnst.cpp"
+swapped = true
+ranges = [
+	[0x10260D70, 0x10261110],
+	[0x10327230, 0x10327240],
+	[0x103338F8, 0x1033394C],
+	[0x10345418, 0x10345480],
+]
+
+[[unit]]
+name = "UnEdCsg"
+source = "Editor/Src/UnEdCsg.cpp"
+swapped = true
+ranges = [
+	[0x10261110, 0x102672C0],
+	[0x10327240, 0x10327580],
+	[0x1033394C, 0x103341B4],
+	[0x10345480, 0x10346990],
+	[0x10362204, 0x10362210],
+	[0x103663C4, 0x10366680],
+	[0x1039C738, 0x103C2E50],
+]
+
+[[unit]]
+name = "UnEdExp"
+source = "Editor/Src/UnEdExp.cpp"
+swapped = true
+guests = [[0x10366E2C, 0x10366E39], [0x10366E54, 0x10366E5D], [0x10366E6C, 0x10366E80]]  # strings of EdHook.cpp (UnEngineWin.h)
+ranges = [
+	[0x102672C0, 0x1026B360],
+	[0x10327580, 0x10327820],
+	[0x103341B4, 0x10334484],
+	[0x10346990, 0x103472B0],
+	[0x10362210, 0x1036225C],
+	[0x10366680, 0x10367164],
+	[0x103C2E50, 0x103C5E50],
+]
+
+[[unit]]
+name = "UnEdFact"
+source = "Editor/Src/UnEdFact.cpp"
+swapped = true
+guests = [[0x10367274, 0x10367298]]  # CastChecked's check string, kept by an earlier file
+ranges = [
+	[0x1026B360, 0x102742E0],
+	[0x10327820, 0x10327F30],
+	[0x10334484, 0x103350C4],
+	[0x103472B0, 0x10348990],
+	[0x1036225C, 0x103622D8],
+	[0x10367164, 0x10367C04],
+	[0x103C5E50, 0x103CAC50],
+]
+
+[[unit]]
+name = "UnEditor"
+source = "Editor/Src/UnEditor.cpp"
+swapped = true
+ranges = [
+	[0x102742E0, 0x10277C60],
+	[0x10327F30, 0x10328150],
+	[0x103350C4, 0x10335668],
+	[0x10348990, 0x103498E0],
+	[0x103622D8, 0x1036231C],
+	[0x10367C04, 0x1036809C],
+	[0x103CAC50, 0x103CB4AC],
+]
+
+# GEditor and the uninitialised data after it, which no code references:
+# kept apart so that the swapped UnEdRend does not take them. Its .bss
+# comes before UnEdRend's, so the unit does too.
+[[unit]]
+name = "editor_common"
+ranges = [[0x103CB4AC, 0x103CB65C]]
+
+[[unit]]
+name = "UnEdRend"
+source = "Editor/Src/UnEdRend.cpp"
+swapped = true
+ranges = [
+	[0x10277C60, 0x1027ED10],
+	[0x10328150, 0x103281C0],
+	[0x10335668, 0x103357C8],
+	[0x103498E0, 0x10349C28],
+	[0x1036809C, 0x103680FC],
+	[0x103CB65C, 0x103CB660],
+]
+
+[[unit]]
+name = "UnEdSrv"
+source = "Editor/Src/UnEdSrv.cpp"
+ranges = [
+	[0x1027ED10, 0x102A0BE0],
+	[0x103281C0, 0x10328AA0],
+	[0x103357C8, 0x103358CC],
+	[0x10349C28, 0x1034A3C8],
+	[0x103680FC, 0x1036A66C],
+	[0x10370454, 0x103704D0],
+]
+guests = [[0x1036A048, 0x1036A054]]  # "Description", a string of EdHook.cpp
+
+[[unit]]
+name = "UnEdTran"
+source = "Editor/Src/UnEdTran.cpp"
+swapped = true
+ranges = [
+	[0x102A0BE0, 0x102A4B20],
+	[0x10328AA0, 0x10328F80],
+	[0x103358CC, 0x10335D54],
+	[0x1034A3C8, 0x1034B408],
+	[0x1036231C, 0x10362330],
+	[0x1036A66C, 0x1036A82C],
+	[0x103CB660, 0x103CC260],
+]
+
+[[unit]]
+name = "UnMeshEd"
+source = "Editor/Src/UnMeshEd.cpp"
+swapped = true
+ranges = [
+	[0x102A4B20, 0x102A5B30],
+	[0x10328F80, 0x10328FD0],
+	[0x10335D54, 0x10335DEC],
+	[0x1034B408, 0x1034B5F0],
+	[0x1036A82C, 0x1036A9CC],
+]
+
+[[unit]]
+name = "UnMeshLP"
+source = "Editor/Src/UnMeshLP.cpp"
+ranges = [
+	[0x102A5B30, 0x102AA710],
+	[0x10328FD0, 0x10329440],
+	[0x10335DEC, 0x10335F44],
+	[0x1034B5F0, 0x1034BEC0],
+	[0x10362330, 0x10362334],
+	[0x1036A9CC, 0x1036AC54],
+	[0x103CC260, 0x103CC2B8],
+]
+
+[[unit]]
+name = "UnParams"
+source = "Editor/Src/UnParams.cpp"
+swapped = true
+ranges = [
+	[0x102AA710, 0x102AB120],
+	[0x10329440, 0x103294D0],
+	[0x10335F44, 0x10335FC4],
+	[0x1034BEC0, 0x1034C2F8],
+	[0x1036AC54, 0x1036ACA0],
+]
+
+[[unit]]
+name = "UnScrCom"
+source = "Editor/Src/UnScrCom.cpp"
+pch = false  # built without the precompiled header
+ranges = [
+	[0x102AB120, 0x102C4500],
+	[0x103294D0, 0x10329B20],
+	[0x10335FC4, 0x10337084],
+	[0x1034C2F8, 0x1034ED58],
+	[0x10362334, 0x10362340],
+	[0x1036ACA0, 0x1036E7CC],
+	[0x103CC2B8, 0x103CC8B8],
+]
+
+[[unit]]
+name = "UnShadow"
+source = "Editor/Src/UnShadow.cpp"
+ranges = [
+	[0x102C4500, 0x102C6BF0],
+	[0x10329B20, 0x10329C00],
+	[0x10337084, 0x10337238],  # from the name of SetupIndex's guard, which nothing refers to
+	[0x1034ED58, 0x1034F1B8],
+	[0x10362340, 0x10362344],
+	[0x1036E7CC, 0x1036E9AC],
+	[0x103CC8B8, 0x103CC910],
+]
+
+[[unit]]
+name = "UnSyntax"
+source = "Editor/Src/UnSyntax.cpp"
+swapped = true
+guests = [[0x1036EC9C, 0x1036ECA4], [0x1036ECC0, 0x1036ECC8]]  # strings of EdHook.cpp (UnEngineWin.h)
+ranges = [
+	[0x102C6BF0, 0x102C7300],
+	[0x10329C00, 0x10329C10],
+	[0x10337238, 0x1033727C],
+	[0x1034F1B8, 0x1034F230],
+	[0x10362344, 0x10362348],
+	[0x1036E9AC, 0x1036ED0C],
+	[0x103CC910, 0x103CCE38],
+]
+
+[[unit]]
+name = "UnTopics"
+source = "Editor/Src/UnTopics.cpp"
+swapped = true
+ranges = [
+	[0x102C7300, 0x102C7670],
+	[0x10329C10, 0x10329C40],
+	[0x1033727C, 0x1033730C],
+	[0x1034F230, 0x1034F398],
+	[0x1036ED0C, 0x1036ED50],
+	[0x103CCE38, 0x103CCE40],
+]
+
+[[unit]]
+name = "UnVisi"
+source = "Editor/Src/UnVisi.cpp"
+swapped = true
+ranges = [
+	[0x102C7670, 0x102CFB30],
+	[0x10329C40, 0x10329F20],
+	[0x1033730C, 0x10337988],
+	[0x1034F398, 0x10350258],
+	[0x10362348, 0x1036235C],
+	[0x1036ED50, 0x1036F0B8],
+	[0x103CCE40, 0x103CDA48],
+]
+
+# Its code ends with the TArray<FPackInfo> instances it brought in; the
+# linker kept these (and the destructor's exception data) for UZeeUAXExtract too.
+[[unit]]
+name = "UPackItCommandlet"
+source = "Editor/Src/UPackItCommandlet.cpp"
+ranges = [
+	[0x102CFB30, 0x102D19B0],
+	[0x10329F20, 0x1032A2C0],
+	[0x10337988, 0x10337A74],
+	[0x10350258, 0x10350688],
+	[0x1036235C, 0x1036236C],
+	[0x1036F0B8, 0x1036F29C],
+	[0x103CDA48, 0x103CE058],
+]
+
+[[unit]]
+name = "UZeeUAXExtract"
+source = "Editor/Src/UZeeUAXExtract.cpp"
+ranges = [
+	[0x102D19B0, 0x102D3AD0],
+	[0x102D3AD0, 0x102D66CC],
+	[0x1032A2C0, 0x1032A430],
+	[0x1032A430, 0x1032A730],
+	[0x10337A74, 0x10337C30],
+	[0x10337C30, 0x10339740],
+	[0x10350688, 0x10351620],
+	[0x1036236C, 0x1036237C],
+	[0x1036F29C, 0x1036F548],
+	[0x1036F548, 0x1036F5A0],
+	[0x103CE058, 0x103CE668],
+]
+
+# Import thunks for Core and Engine.
+[[unit]]
+name = "Thunks"
+ranges = [
+	[0x102D66CC, 0x102D76D4],
+]
+
+[[unit]]
+name = "C3DMesh"
+source = "C3D/src/C3DMesh.cpp"
+library = "C3D"
+ranges = [
+	[0x102D76D4, 0x102E89E0],
+	[0x1032A730, 0x1032BE10],
+	[0x103397B0, 0x10339814],
+	[0x10351620, 0x10353120],
+	[0x1036F5A0, 0x1036FB64],
+]
+
+[[unit]]
+name = "C3DBone"
+source = "C3D/src/C3DBone.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x102E89E0, 0x102F2130],
+	[0x1032BE10, 0x1032C1D0],
+	[0x10339814, 0x10339820],
+	[0x10353120, 0x10353560],
+	[0x1036FB64, 0x1036FD50],
+]
+
+[[unit]]
+name = "C3DString"
+source = "C3D/src/C3DString.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x102F2130, 0x102F3840],
+	[0x1032C1D0, 0x1032C380],
+	[0x10353560, 0x10353760],
+	[0x1036FD50, 0x1036FD68],
+	[0x103CE668, 0x103CE670],
+]
+
+[[unit]]
+name = "C3DBox3"
+source = "C3D/src/C3DBox3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x102F3840, 0x102F43E0],
+	[0x1032C380, 0x1032C3B0],
+	[0x10353760, 0x10353798],
+	[0x1036FD68, 0x1036FD80],
+]
+
+[[unit]]
+name = "C3DMeshState"
+source = "C3D/src/C3DMeshState.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x102F43E0, 0x10301190],
+	[0x1032C3B0, 0x1032C770],
+	[0x10339820, 0x10339830],
+	[0x10353798, 0x10353C38],
+	[0x1036FD80, 0x1036FF04],
+]
+
+[[unit]]
+name = "C3DQuat"
+source = "C3D/src/C3DQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10301190, 0x10302F20],
+	[0x10339830, 0x10339878],
+	[0x1036237C, 0x10362380],
+	[0x1036FF04, 0x1036FF10],
+	[0x103CE670, 0x103CE680],
+]
+
+[[unit]]
+name = "C3DFlic"
+source = "C3D/src/C3DFlic.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10302F20, 0x103038E0],
+	[0x1032C770, 0x1032C7B0],
+	[0x10353C38, 0x10353C88],
+	[0x1036FF10, 0x1036FF28],
+]
+
+[[unit]]
+name = "C3DTrMatrix"
+source = "C3D/src/C3DTrMatrix.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x103038E0, 0x10306FE0],
+	[0x1032C7B0, 0x1032C7D0],
+	[0x10339878, 0x103398B8],
+	[0x10353C88, 0x10353CB0],
+	[0x10362380, 0x10362384],
+	[0x1036FF28, 0x1036FF88],
+	[0x103CE680, 0x103CE6B8],
+]
+
+[[unit]]
+name = "C3DVect3"
+source = "C3D/src/C3DVect3.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10306FE0, 0x10307400],
+]
+
+[[unit]]
+name = "C3DAnim"
+source = "C3D/src/C3DAnim.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x10307400, 0x1030C9C0],
+	[0x1032C7D0, 0x1032CB30],
+	[0x10353CB0, 0x103540E0],
+	[0x1036FF88, 0x10370134],
+]
+
+[[unit]]
+name = "C3DError"
+source = "C3D/src/C3DError.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1030C9C0, 0x1030CB00],
+	[0x1032CB30, 0x1032CB50],
+	[0x103540E0, 0x10354108],
+	[0x10370134, 0x10370140],
+]
+
+[[unit]]
+name = "C3DFile"
+source = "C3D/src/C3DFile.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1030CB00, 0x1030D1B0],
+	[0x1032CB50, 0x1032CC30],
+	[0x10354108, 0x10354220],
+	[0x10370140, 0x103701E0],
+]
+
+[[unit]]
+name = "C3DGlobals"
+source = "C3D/src/C3DGlobals.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1030D1B0, 0x1030D240],
+	[0x10362384, 0x10362388],
+	[0x103701E0, 0x103701FC],
+	[0x103CE6B8, 0x103CE6C0],
+]
+
+[[unit]]
+name = "C3DMan"
+source = "C3D/src/C3DMan.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1030D240, 0x1030EE70],
+	[0x1032CC30, 0x1032CF40],
+	[0x10354220, 0x103545A0],
+	[0x103701FC, 0x10370220],
+]
+
+[[unit]]
+name = "C3DCylinder"
+source = "C3D/src/C3DCylinder.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1030EE70, 0x1030F5E0],
+	[0x1032CF40, 0x1032CFA0],
+	[0x103545A0, 0x10354620],
+	[0x10370220, 0x10370278],
+]
+
+[[unit]]
+name = "C3DCompQuat"
+source = "C3D/src/C3DCompQuat.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x1030F5E0, 0x103111C0],
+	[0x103398B8, 0x103398CC],
+	[0x10362388, 0x103623B0],
+	[0x10370278, 0x103702C0],
+	[0x103CE6C0, 0x103CE77C],
+]
+
+[[unit]]
+name = "C3DVect2"
+source = "C3D/src/C3DVect2.cpp"
+library = "C3D"
+swapped = true
+ranges = [
+	[0x103111C0, 0x10311480],
+]
+
+# C runtime code and data, import thunks, the linker's padding after the code, the export directory.
+[[unit]]
+name = "crt"
+ranges = [
+	[0x10311480, 0x10321170],
+	[0x10339740, 0x103397B0],
+	[0x103398CC, 0x1033A240],
+	[0x10354620, 0x103615C4],
+	[0x10362000, 0x10362104],
+	[0x103623B0, 0x103627E0],
+]
+
+# The exception type descriptors and throw information for TCHAR* and void*, shared by every object,
+# and the RTTI of type_info.
+[[unit]]
+name = "ehtypes"
+ranges = [
+	[0x1033A240, 0x1033A2A8],
+	[0x103627E0, 0x10362800],
+	[0x103702C0, 0x103702E0],
+]
+
+# Padding after the exception funclets.
+[[unit]]
+name = "pad"
+ranges = [
+	[0x1032CFA0, 0x1032EF10],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x103CF000, 0x103DC865],
+]

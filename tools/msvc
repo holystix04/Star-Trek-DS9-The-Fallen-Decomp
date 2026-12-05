@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Run a VC6 SP3 tool under Wine with the project's prefix and environment.
+
+    tools/msvc cl.exe /nologo /c foo.cpp
+    tools/msvc link.exe /DLL ...
+    tools/msvc --hide LNK4197 link.exe ...   leave out output lines containing LNK4197
+
+Paths in arguments are passed through as given, so use relative paths or
+Windows-style Z:\\... paths. Exit status is the tool's.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from stds9 import env  # noqa: E402
+
+args = sys.argv[1:]
+hide = []
+while len(args) >= 2 and args[0] == "--hide":
+    hide.append(args[1])
+    args = args[2:]
+if not args:
+    sys.exit(__doc__)
+env.start_wineserver()
+if not hide:
+    sys.exit(env.run_vc6(args[0], args[1:]).returncode)
+r = env.run_vc6(args[0], args[1:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+sys.stdout.write("".join(line for line in r.stdout.splitlines(keepends=True) if not any(h in line for h in hide)))
+sys.exit(r.returncode)

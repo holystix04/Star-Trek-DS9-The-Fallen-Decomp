@@ -1,0 +1,111 @@
+# OpenGLDrv.dll: an incremental link, rebuilt in the frozen layout:
+# all code and data delinked as they stand, the import tables as their own
+# object, and the header fields a normal link writes differently set by
+# tools/fixheader. Drafted by tools/survey --frozen.
+#
+# Two source files, in link order: OpenGL and OpenGLDrv, compiled without a
+# precompiled header (OpenGL, the first, holds the inline members of the C3D
+# headers). Their directory is spelled OpenGlDrv, as in the paths the original's
+# assertions record. The jump table and the C runtime (with the import thunks
+# and the export directory) are units of their own. The last incremental links
+# put some of OpenGL's constants and guard names after the C runtime's read-only
+# data.
+# The image's sections are split into groups so the linker puts each
+# object's pieces back in place.
+
+[module]
+name = "OpenGLDrv"
+binary = "system/OpenGLDrv.dll"
+base = 0x10000000
+layout = "frozen"
+entry = "_stds9_entry@12"  # at 0x1000D7CE
+# Import names, and the C runtime stubs' names, come from these (a frozen
+# link uses none of them).
+imports = ["Core", "Engine"]
+libs = ["msvcrt.lib", "kernel32.lib", "user32.lib"]
+link = ["/DLL", "/SUBSYSTEM:WINDOWS", "/MACHINE:I386", "/MERGE:.CRT=.data"]
+# Epic's OpenGLDrv.dsp, 8-bit.
+cflags = ["/Zp4", "/MD", "/W4", "/vd0", "/GX", "/O2", "/Ob2",
+          "/DNDEBUG", "/D_WINDOWS", "/DWIN32", "/DThisPackage=OpenGLDrv"]
+includes = ["Core/Inc", "Engine/Inc", "C3D/src"]
+# tools/check_headers: everything that declares exported names.
+headers = ["OpenGLDrv.h"]
+groups = [
+	[".text$a",  0x10001000],  # incremental jump table
+	[".text$b",  0x10001360],  # the source files' code
+	[".text$c",  0x1000D368],  # import thunks, C runtime stubs
+	[".text$p",  0x1000D8A2],  # the linker's padding after the code: the units' room to grow
+	[".text$x",  0x1000E950],  # exception-handling funclets
+	[".rdata$a", 0x10010000],  # read-only data: guard names, vtables, constants
+	[".rdata$b", 0x10010618],  # C runtime
+	[".rdata$c", 0x1001063C],  # more of OpenGL's
+	[".rdata$d", 0x10010768],  # RTTI of type_info
+	[".rdata$x", 0x100108C0],  # exception-handling tables
+	[".rdata$z", 0x10011E90],  # export directory
+	[".CRT$XCA", 0x10013000],  # C runtime: start of the initialiser tables
+	[".CRT$XCU", 0x10013104],  # static initialisers
+	[".CRT$XCZ", 0x10013118],  # C runtime: the other initialiser tables
+	[".data$a",  0x10013530],
+	[".data$b",  0x10015650],  # RTTI of type_info
+	[".bss$a",   0x10015668],
+	[".bss$b",   0x10029AA4],  # C runtime
+	[".idata",   0x1002A000],
+]
+
+[header]
+pe_offset = 0xd8
+reloc_vsize = 0x1de2
+rich = [[0xe, 7299, 2], [0xa, 8447, 4], [0x13, 8034, 4], [0x1, 0, 117], [0xb, 8447, 4], [0x4, 8447, 8]]
+directories = { export = [0x11e90, 0x1a0], import = [0x2a000, 0x78], iat = [0x2a37c, 0x304] }
+
+[[unit]]
+name = "ilt"
+ranges = [
+	[0x10001000, 0x10001360],
+]
+
+[[unit]]
+name = "OpenGL"
+source = "OpenGlDrv/Src/OpenGL.cpp"
+swapped = true
+ranges = [
+	[0x10001360, 0x1000D310],
+	[0x1000D8A2, 0x1000E950],
+	[0x1000E950, 0x1000FF50],
+	[0x10010000, 0x10010618],
+	[0x1001063C, 0x10010768],
+	[0x100108C0, 0x10011E90],
+	[0x10013104, 0x10013118],
+	[0x10013530, 0x10015634],
+	[0x10015668, 0x10029AA0],
+]
+
+[[unit]]
+name = "OpenGLDrv"
+source = "OpenGlDrv/Src/OpenGLDrv.cpp"
+swapped = true
+ranges = [
+	[0x1000D310, 0x1000D368],
+	[0x10015634, 0x10015650],
+	[0x10029AA0, 0x10029AA4],
+]
+
+[[unit]]
+name = "crt"
+ranges = [
+	[0x1000D368, 0x1000D8A2],
+	[0x10010618, 0x1001063C],
+	[0x10010768, 0x100108C0],
+	[0x10011E90, 0x10012030],
+	[0x10013000, 0x10013104],
+	[0x10013118, 0x10013530],
+	[0x10015650, 0x10015668],
+	[0x10029AA4, 0x10029AD4],
+]
+
+[[unit]]
+name = "imports"
+kind = "imports"
+ranges = [
+	[0x1002A000, 0x1002B72C],
+]

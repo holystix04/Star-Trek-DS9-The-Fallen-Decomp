@@ -1,0 +1,29 @@
+# Names for addresses in Fire.dll: "0x<address> <symbol>".
+#
+# Library symbols are named automatically (tools/stds9/libmap.py); list
+# here only names the binary cannot tell.
+
+# The assembly routines' entry points (Fire/Src/*.asm).
+0x1050E8A0 _CalcWrapFire
+0x1050E8D4 _CalcSlowFire
+0x1050E910 _CalcWrapFireP2
+0x1050E944 _CalcSlowFireP2
+0x1050E980 _CalcWaterASM
+
+# UnFractal.cpp functions the export table does not name.
+0x10501020 ?InitTables@@YAXXZ
+0x10507300 ?BlueLagunaPalette@@YAXPAVUPalette@@@Z
+0x1050A830 ??_GUPalette@@UAEPAXI@Z
+0x1050AA60 ??1?$TArray@UFMipmap@@@@QAE@XZ
+0x1050AB20 ??1?$TLazyArray@E@@QAE@XZ
+0x1050AC30 ??1?$TArray@E@@QAE@XZ
+0x1050ACE0 ?Load@?$TLazyArray@E@@UAEXXZ
+0x1050ADA0 ??6@YAAAVFArchive@@AAV0@AAV?$TArray@E@@@Z
+0x1050AE60 ?Unload@?$TLazyArray@E@@UAEXXZ
+0x1050B7E0 ??_EUFractalTexture@@UAEPAXI@Z
+0x1050BA90 ??1?$TArray@VFSpark@@@@QAE@XZ
+0x1050C030 ??_EUFireTexture@@UAEPAXI@Z
+0x1050CAB0 ??_EUWaterTexture@@UAEPAXI@Z
+0x1050D3F0 ??_EUWaveTexture@@UAEPAXI@Z
+0x1050DDA0 ??_EUWetTexture@@UAEPAXI@Z
+0x1050E830 ??_EUIceTexture@@UAEPAXI@Z
