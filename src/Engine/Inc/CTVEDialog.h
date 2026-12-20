@@ -96,6 +96,16 @@ struct FDialogPlaying
 		Ar << P.Line << P.ReturnTo << P.EndTime << P.Speaker;
 		if( Ar.Ver() > 71 )
 			Ar << P.Thread;
+		// Cleared for every archive, the collector's mark pass included
+		// (ULevel::Serialize serializes Dialog for all of them). The
+		// collector never sees Sound, so clearing it is what keeps it from
+		// dangling after a collection. The cost: a save or a collection
+		// while a line plays clears the live entry's pointer, so StopLine
+		// doesn't unregister that sound and it stays loaded until it is
+		// collected. Keeping it for everything but loads (as a plain
+		// IsLoading() test would) brings back the dangling pointer; a fix
+		// clears it on load and passes it to non-persistent archives
+		// (Ar << P.Sound), so the collector marks it.
 		P.Sound = NULL;
 		return Ar;
 		unguard;

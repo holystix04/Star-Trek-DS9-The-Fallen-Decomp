@@ -535,6 +535,15 @@ public:
 		return *this;
 		unguardSlow;
 	}
+	// A trap of the original's, kept here to match: Add() only reserves the
+	// slot, so the assignment below runs T's operator= on raw memory. For a
+	// T with an allocation of its own (FString, TArray) that reallocates
+	// whatever pointer the slot happens to hold. The checkSlow doesn't catch
+	// it (TTypeInfo<FString> says no destructor is needed) and isn't in a
+	// release build anyway. Every caller in the game adds plain data, so it
+	// never goes wrong here; a fix constructs the element in place with
+	// new(*this) T(Item), as operator= does, and Defiant carries it (in
+	// TTransArray's too, whose placement new keeps the undo record).
 	INT AddItem( const T& Item )
 	{
 		guardSlow(TArray::AddItem);
@@ -693,6 +702,7 @@ public:
 		return *this;
 		unguardSlow;
 	}
+	// The same trap as TArray::AddItem's (see there).
 	INT AddItem( const T& Item )
 	{
 		guardSlow(TTransArray::AddItem);
