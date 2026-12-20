@@ -372,6 +372,18 @@ void UStruct::Link( FArchive& Ar, UBOOL Props )
 	else
 	{
 		// Relink, keeping the offsets the properties already have.
+		//
+		// A bug of the original's, kept here to match: only the offset is
+		// put back after Link, not the bit mask. UBoolProperty::Link gives
+		// a bool that follows another bool the next bit of that one's word,
+		// but a native class's C++ bools (UBoolProperty with CPP_PROPERTY in
+		// a StaticConstructor) each have a word of their own. So every such
+		// bool after the first in a run ends up with mask 2, 4, ... in its
+		// own word, and the ini, the defaults and script read and write a
+		// bit the C++ code never looks at; a config value for it is ignored
+		// (UClient's CaptureMouse, NoLighting..., UWindowsClient's
+		// UseJoystick...). A fix gives the relinked bool FIRST_BITFIELD
+		// unless the previous bool has the same offset; Defiant carries it.
 		UProperty* Prev = NULL;
 		for( UField* Field=Children; Field && Field->GetOuter()==this; Field=Field->Next )
 		{
