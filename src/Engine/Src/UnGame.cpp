@@ -1573,6 +1573,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 // Save the game under a name, or under one made from the level's and the
 // time played.
 //
+// A bug of the original's, kept here to match: the name comes straight from
+// the console (SAVEGAME <name>) and is formatted into Filename[256] with
+// appSprintf, so a long one overflows the stack. The level's Title or
+// LevelName is copied into Name[256] the same way, from map data. A fix
+// checks the name's length before formatting and bounds the copy
+// (appStrncpy).
+//
 // FUNCTION: ENGINE 0x103F8E40
 void UGameEngine::SaveGame( const TCHAR* Position )
 {

@@ -22,6 +22,19 @@ IMPLEMENT_CLASS(ACTVE_Hud);
 
 // Hands every saved game to the script, with its name and playing time taken
 // from a file name like "Name_of_game-3661.dsa" (in seconds).
+//
+// Bugs of the original's, kept here to match:
+// - Both appStrcpy's copy a file name of any length into 128 characters on
+//   the stack. A name typed at the console (SAVEGAME <name>, which writes
+//   <name>.dsa) that is long enough overflows them when the Load Game screen
+//   lists it.
+// - The loop copies the time's terminator along with its digits, but with 8
+//   digits or more it stops first, and appAtoi reads past Seconds. The
+//   TimeText[k+1] = 0 after it was presumably meant for Seconds; it ends
+//   nothing.
+// A fix bounds both copies (appStrncpy, ARRAY_COUNT), walks each name to its
+// terminator, and always ends Seconds; Defiant carries it. The list is loaded
+// from by position, not by name, so a shortened name does no harm.
 // FUNCTION: ENGINE 0x10342E60
 void ACTVE_Hud::execDrawLoadGameList( FFrame& Stack, RESULT_DECL )
 {
